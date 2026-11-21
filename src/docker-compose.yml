@@ -15,7 +15,11 @@ services:
       timeout: 5s
       retries: 10
 
+  # Redis is optional and off by default. Start it with:
+  #   docker compose --profile redis up
+  # then set REDIS_URL=redis://redis:6379/0 in .env to enable the job queue.
   redis:
+    profiles: ["redis"]
     image: redis:7-alpine
     ports:
       - "6379:6379"
@@ -31,20 +35,32 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql+psycopg://reyvo:reyvo@db:5432/reyvo
-      REDIS_URL: redis://redis:6379/0
       AUTO_CREATE_TABLES: "false"
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     command: >
       sh -c "alembic upgrade head &&
              uvicorn reyvo.main:app --host 0.0.0.0 --port 8000"
 
+  # Send loop. Needs no Redis, so it runs with the default services.
+  sender:
+    build: .
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://reyvo:reyvo@db:5432/reyvo
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "reyvo.workers.sender"]
+
+  # Arq worker for scheduled jobs (chat retention, knowledge reindex). Requires
+  # Redis; start it with `docker compose --profile redis up`.
   worker:
+    profiles: ["redis"]
     build: .
     env_file:
       - .env

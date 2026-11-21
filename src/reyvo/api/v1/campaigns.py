@@ -124,6 +124,32 @@ async def reject_campaign(
     return CampaignRead.model_validate(campaign)
 
 
+@router.post("/{campaign_id}/steps/{step_order}/approve", response_model=CampaignRead)
+async def approve_campaign_step(
+    campaign_id: uuid.UUID,
+    step_order: int,
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
+) -> CampaignRead:
+    campaign = await campaign_service.approve_campaign_step(
+        session, principal, campaign_id, step_order=step_order
+    )
+    return CampaignRead.model_validate(campaign)
+
+
+@router.post("/{campaign_id}/steps/{step_order}/reject", response_model=CampaignRead)
+async def reject_campaign_step(
+    campaign_id: uuid.UUID,
+    step_order: int,
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
+) -> CampaignRead:
+    campaign = await campaign_service.reject_campaign_step(
+        session, principal, campaign_id, step_order=step_order
+    )
+    return CampaignRead.model_validate(campaign)
+
+
 @router.post("/{campaign_id}/launch", response_model=CampaignRead)
 async def launch_campaign(
     campaign_id: uuid.UUID,
@@ -166,6 +192,18 @@ async def archive_campaign(
 ) -> CampaignRead:
     campaign = await campaign_service.set_campaign_status(
         session, principal, campaign_id, action="archive"
+    )
+    return CampaignRead.model_validate(campaign)
+
+
+@router.post("/{campaign_id}/complete", response_model=CampaignRead)
+async def complete_campaign(
+    campaign_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+) -> CampaignRead:
+    campaign = await campaign_service.set_campaign_status(
+        session, principal, campaign_id, action="complete"
     )
     return CampaignRead.model_validate(campaign)
 

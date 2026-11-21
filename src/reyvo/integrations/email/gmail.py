@@ -16,6 +16,7 @@ from reyvo.integrations.email.base import (
     OutboundEmail,
     ProviderAccountInfo,
     SendResult,
+    provider_http_error,
 )
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -140,7 +141,12 @@ class GmailAdapter:
                 json={"raw": raw},
             )
         if response.status_code >= 400:
-            raise EmailProviderError(f"Gmail send failed: {response.text}")
+            raise provider_http_error(
+                provider="Gmail",
+                action="send",
+                status_code=response.status_code,
+                body=response.text,
+            )
         payload = response.json()
         return SendResult(
             provider_message_id=payload.get("id"),

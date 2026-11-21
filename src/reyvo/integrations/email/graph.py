@@ -13,6 +13,7 @@ from reyvo.integrations.email.base import (
     OutboundEmail,
     ProviderAccountInfo,
     SendResult,
+    provider_http_error,
 )
 
 GRAPH_SCOPES = ["offline_access", "User.Read", "Mail.Send", "Mail.ReadWrite"]
@@ -130,5 +131,10 @@ class GraphAdapter:
                 json={"message": message, "saveToSentItems": True},
             )
         if response.status_code >= 400:
-            raise EmailProviderError(f"Microsoft Graph send failed: {response.text}")
+            raise provider_http_error(
+                provider="Microsoft Graph",
+                action="send",
+                status_code=response.status_code,
+                body=response.text,
+            )
         return SendResult()

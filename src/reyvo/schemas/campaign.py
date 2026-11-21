@@ -26,9 +26,9 @@ class CampaignCreate(BaseModel):
     audience_id: uuid.UUID | None = None
     contact_ids: list[uuid.UUID] = Field(default_factory=list)
     email_account_ids: list[uuid.UUID] = Field(default_factory=list)
-    timezone: str = Field(default="UTC", max_length=64)
-    sending_window: dict[str, Any] = Field(default_factory=dict)
-    daily_cap: int = Field(default=200, ge=1, le=2_000)
+    timezone: str | None = Field(default=None, max_length=64)
+    sending_window: dict[str, Any] | None = None
+    daily_cap: int | None = Field(default=None, ge=1, le=2_000)
     stop_on_reply: bool = True
     steps: list[CampaignStepCreate] = Field(min_length=1, max_length=8)
 

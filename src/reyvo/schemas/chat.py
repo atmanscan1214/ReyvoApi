@@ -71,6 +71,25 @@ class KnowledgeSearchResponse(BaseModel):
     results: list[Citation]
 
 
+class GlobalSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    limit: int | None = Field(default=None, ge=1, le=50)
+
+
+class GlobalSearchResult(BaseModel):
+    collection: str
+    item_id: uuid.UUID
+    title_or_name: str
+    summary: str | None = None
+    highlighted: str | None = None
+
+
+class GlobalSearchResponse(BaseModel):
+    query: str
+    results: list[GlobalSearchResult]
+    total: int
+
+
 class KnowledgeDocumentRead(ORMModel):
     id: uuid.UUID
     slug: str

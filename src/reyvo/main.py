@@ -14,6 +14,7 @@ from scalar_fastapi import get_scalar_api_reference
 
 from reyvo.api.health import router as health_router
 from reyvo.api.v1.router import api_router
+from reyvo.core.access_log import install_access_log_filter
 from reyvo.core.config import Settings, get_settings, set_settings
 from reyvo.core.exceptions import AppError
 from reyvo.core.redis import close_redis
@@ -52,12 +53,27 @@ def _error_response(
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    if settings.is_production:
+        if settings.secret_key == Settings._LOCAL_DEV_SECRET_KEY:
+            raise RuntimeError("Production requires a non-default SECRET_KEY.")
+        if not settings.token_encryption_key:
+            raise RuntimeError("Production requires TOKEN_ENCRYPTION_KEY to be set.")
+        if not settings.email_webhook_secret:
+            raise RuntimeError("Production requires EMAIL_WEBHOOK_SECRET to be set.")
+        if not settings.cors_origin_list or any(
+            origin.strip().lower() in {"*", "http://localhost:3000", "http://localhost:5173"}
+            for origin in settings.cors_origin_list
+        ):
+            raise RuntimeError(
+                "Production requires CORS_ORIGINS to be restricted to trusted domains."
+            )
     set_settings(settings)
 
     logging.basicConfig(
         level=getattr(logging, settings.log_level, logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    install_access_log_filter()
 
     engine = build_engine(settings)
     session_factory = build_session_factory(engine)
@@ -140,6 +156,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/docs", include_in_schema=False)
     async def scalar_docs():
+        if settings.is_production:
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
         return get_scalar_api_reference(
             openapi_url=app.openapi_url,
             title=f"{settings.app_name} - API Reference",

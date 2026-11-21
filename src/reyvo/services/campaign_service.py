@@ -24,6 +24,7 @@ from reyvo.db.enums import (
     EmailAccountStatus,
     EnrollmentStatus,
     MessageDirection,
+    NotificationType,
 )
 from reyvo.db.models import (
     Campaign,
@@ -44,7 +45,7 @@ from reyvo.schemas.campaign import (
     CampaignStats,
     CampaignUpdate,
 )
-from reyvo.services import audit_service
+from reyvo.services import audit_service, notification_service
 from reyvo.services.outreach_service import compose_outreach_message
 from reyvo.services.suppression_service import is_suppressed
 
@@ -60,6 +61,69 @@ async def get_campaign_or_404(
     if campaign is None:
         raise NotFoundError("Campaign not found.")
     return campaign
+
+
+# Editing these fields changes what is sent or who receives it, so a review
+# recorded against the previous version must not carry over.
+_APPROVAL_SENSITIVE_FIELDS = {"sending_window", "email_account_ids", "timezone"}
+# Statuses in which a reviewer can record a decision on an individual step.
+_STEP_REVIEW_STATUSES = {
+    CampaignStatus.PENDING_APPROVAL,
+    CampaignStatus.APPROVED,
+    CampaignStatus.PAUSED,
+}
+
+
+def _unapproved_step_orders(campaign: Campaign) -> list[int]:
+    return [
+        step.step_order
+        for step in campaign.steps
+        if step.approval_status != ApprovalStatus.APPROVED
+    ]
+
+
+def _require_approval(campaign: Campaign, *, action: str) -> None:
+    """Refuse an approval-gated transition unless the campaign and steps are approved."""
+
+    if campaign.approval_status != ApprovalStatus.APPROVED:
+        raise BadRequestError(f"Campaign must be approved before it can be {action}.")
+    unapproved = _unapproved_step_orders(campaign)
+    if unapproved:
+        raise BadRequestError(
+            f"Every campaign step must be approved before it can be {action}.",
+            details={"unapproved_step_orders": unapproved},
+        )
+
+
+def _invalidate_approval(campaign: Campaign) -> None:
+    campaign.approval_status = ApprovalStatus.PENDING
+    campaign.approved_by = None
+    campaign.approved_at = None
+    if campaign.status == CampaignStatus.APPROVED:
+        campaign.status = CampaignStatus.PENDING_APPROVAL
+
+
+def _refresh_campaign_approval(campaign: Campaign, principal: Principal) -> None:
+    """Recompute campaign approval from its steps after a step-level decision."""
+
+    statuses = {step.approval_status for step in campaign.steps}
+    if ApprovalStatus.REJECTED in statuses:
+        campaign.approval_status = ApprovalStatus.REJECTED
+        campaign.approved_by = None
+        campaign.approved_at = None
+        if campaign.status == CampaignStatus.PENDING_APPROVAL:
+            campaign.status = CampaignStatus.DRAFT
+        return
+    if ApprovalStatus.PENDING in statuses or not campaign.steps:
+        campaign.approval_status = ApprovalStatus.PENDING
+        campaign.approved_by = None
+        campaign.approved_at = None
+        return
+    campaign.approval_status = ApprovalStatus.APPROVED
+    campaign.approved_by = principal.user_id
+    campaign.approved_at = utcnow()
+    if campaign.status == CampaignStatus.PENDING_APPROVAL:
+        campaign.status = CampaignStatus.APPROVED
 
 
 async def list_campaigns(
@@ -168,6 +232,7 @@ async def _validate_audience(
 async def create_campaign(
     session: AsyncSession, principal: Principal, payload: CampaignCreate
 ) -> Campaign:
+    tenant_settings = principal.tenant.settings or {}
     step_orders = [step.step_order for step in payload.steps]
     if len(set(step_orders)) != len(step_orders):
         raise BadRequestError("Step order values must be unique.")
@@ -191,9 +256,17 @@ async def create_campaign(
         audience_id=payload.audience_id,
         audience_snapshot=audience_snapshot,
         email_account_ids=email_account_ids,
-        timezone=payload.timezone,
-        sending_window=payload.sending_window,
-        daily_cap=payload.daily_cap,
+        timezone=payload.timezone or principal.tenant.timezone or "UTC",
+        sending_window=(
+            payload.sending_window
+            if payload.sending_window is not None
+            else tenant_settings.get("default_sending_window", {})
+        ),
+        daily_cap=(
+            payload.daily_cap
+            if payload.daily_cap is not None
+            else tenant_settings.get("default_daily_cap", 200)
+        ),
         stop_on_reply=payload.stop_on_reply,
         approval_status=ApprovalStatus.PENDING,
         created_by=principal.user_id,
@@ -239,6 +312,7 @@ async def update_campaign(
 
     data = payload.model_dump(exclude_unset=True)
     steps = data.pop("steps", None)
+    changed_sensitive = bool(set(data) & _APPROVAL_SENSITIVE_FIELDS)
     if "email_account_ids" in data and data["email_account_ids"] is not None:
         data["email_account_ids"] = await _validate_email_accounts(
             session, principal.tenant_id, data["email_account_ids"]
@@ -270,6 +344,9 @@ async def update_campaign(
         if campaign.status == CampaignStatus.APPROVED:
             campaign.status = CampaignStatus.PENDING_APPROVAL
 
+    if steps is not None or changed_sensitive:
+        _invalidate_approval(campaign)
+
     await audit_service.record(
         session,
         tenant_id=principal.tenant_id,
@@ -294,6 +371,10 @@ async def submit_campaign(
 
     campaign.status = CampaignStatus.PENDING_APPROVAL
     campaign.approval_status = ApprovalStatus.PENDING
+    # A resubmission opens a new review round, so earlier rejections are reset.
+    for step in campaign.steps:
+        if step.approval_status == ApprovalStatus.REJECTED:
+            step.approval_status = ApprovalStatus.PENDING
     await audit_service.record(
         session,
         tenant_id=principal.tenant_id,
@@ -310,10 +391,17 @@ async def approve_campaign(
     session: AsyncSession, principal: Principal, campaign_id: uuid.UUID
 ) -> Campaign:
     campaign = await get_campaign_or_404(session, principal.tenant_id, campaign_id)
-    if campaign.status != CampaignStatus.PENDING_APPROVAL:
-        raise BadRequestError("Only campaigns pending approval can be approved.")
+    if campaign.status in {CampaignStatus.ARCHIVED, CampaignStatus.COMPLETED}:
+        raise BadRequestError("Archived or completed campaigns cannot be approved.")
+    if campaign.status == CampaignStatus.DRAFT:
+        raise BadRequestError("Submit the campaign for approval before approving it.")
+    if not campaign.steps:
+        raise BadRequestError("A campaign needs at least one step before approval.")
 
-    campaign.status = CampaignStatus.APPROVED
+    # Paused and active campaigns keep their status so an approval refresh does
+    # not silently resume or stop sending.
+    if campaign.status in {CampaignStatus.PENDING_APPROVAL, CampaignStatus.APPROVED}:
+        campaign.status = CampaignStatus.APPROVED
     campaign.approval_status = ApprovalStatus.APPROVED
     campaign.approved_by = principal.user_id
     campaign.approved_at = utcnow()
@@ -354,6 +442,64 @@ async def reject_campaign(
         entity_type="campaign",
         entity_id=campaign.id,
         after_data={"note": note},
+    )
+    await session.commit()
+    return await get_campaign_or_404(session, principal.tenant_id, campaign.id)
+
+
+async def approve_campaign_step(
+    session: AsyncSession,
+    principal: Principal,
+    campaign_id: uuid.UUID,
+    *,
+    step_order: int,
+) -> Campaign:
+    campaign = await get_campaign_or_404(session, principal.tenant_id, campaign_id)
+    if campaign.status not in _STEP_REVIEW_STATUSES:
+        raise BadRequestError("Step approval is only available after the campaign is submitted.")
+    step = next((item for item in campaign.steps if item.step_order == step_order), None)
+    if step is None:
+        raise NotFoundError("Campaign step not found.")
+
+    step.approval_status = ApprovalStatus.APPROVED
+    _refresh_campaign_approval(campaign, principal)
+    await audit_service.record(
+        session,
+        tenant_id=principal.tenant_id,
+        action="campaign.step_approved",
+        actor_id=principal.user_id,
+        entity_type="campaign",
+        entity_id=campaign.id,
+        after_data={"step_order": step_order},
+    )
+    await session.commit()
+    return await get_campaign_or_404(session, principal.tenant_id, campaign.id)
+
+
+async def reject_campaign_step(
+    session: AsyncSession,
+    principal: Principal,
+    campaign_id: uuid.UUID,
+    *,
+    step_order: int,
+) -> Campaign:
+    campaign = await get_campaign_or_404(session, principal.tenant_id, campaign_id)
+    if campaign.status not in _STEP_REVIEW_STATUSES:
+        raise BadRequestError("Step approval is only available after the campaign is submitted.")
+    step = next((item for item in campaign.steps if item.step_order == step_order), None)
+    if step is None:
+        raise NotFoundError("Campaign step not found.")
+
+    step.approval_status = ApprovalStatus.REJECTED
+    _refresh_campaign_approval(campaign, principal)
+    await audit_service.record(
+        session,
+        tenant_id=principal.tenant_id,
+        action="campaign.step_rejected",
+        actor_id=principal.user_id,
+        entity_type="campaign",
+        entity_id=campaign.id,
+        after_data={"step_order": step_order},
     )
     await session.commit()
     return await get_campaign_or_404(session, principal.tenant_id, campaign.id)
@@ -422,8 +568,24 @@ async def preflight(session: AsyncSession, campaign: Campaign) -> dict[str, Any]
     errors: list[str] = []
     warnings: list[str] = []
 
+    tenant = await session.get(Tenant, campaign.tenant_id)
+    address = tenant.physical_address if tenant is not None else None
+    address_complete = isinstance(address, dict) and all(
+        str(address.get(field, "")).strip() for field in ("line1", "city", "postal", "country")
+    )
+    if not address_complete:
+        errors.append("Add the workspace physical address in Workspace settings before launch.")
+
     if not campaign.steps:
         errors.append("The campaign has no steps.")
+    if campaign.approval_status != ApprovalStatus.APPROVED:
+        errors.append("The campaign must be approved before launch.")
+    unapproved = _unapproved_step_orders(campaign)
+    if unapproved:
+        errors.append(
+            "Every campaign step must be approved before launch "
+            f"(pending: {', '.join(str(order) for order in unapproved)})."
+        )
 
     accounts = await _resolve_sending_accounts(session, campaign)
     if not accounts and settings.require_email_account_for_launch:
@@ -468,6 +630,7 @@ async def launch_campaign(
     campaign = await get_campaign_or_404(session, principal.tenant_id, campaign_id)
     if campaign.status != CampaignStatus.APPROVED:
         raise BadRequestError("Only approved campaigns can be launched.")
+    _require_approval(campaign, action="launched")
 
     result = await preflight(session, campaign)
     if not result["ok"]:
@@ -547,6 +710,7 @@ async def set_campaign_status(
     elif action == "resume":
         if campaign.status != CampaignStatus.PAUSED:
             raise BadRequestError("Only paused campaigns can be resumed.")
+        _require_approval(campaign, action="resumed")
         campaign.status = CampaignStatus.ACTIVE
     elif action == "archive":
         if campaign.status == CampaignStatus.ACTIVE:
@@ -566,6 +730,15 @@ async def set_campaign_status(
         entity_type="campaign",
         entity_id=campaign.id,
     )
+    if action == "complete":
+        await notification_service.notify(
+            session,
+            tenant_id=principal.tenant_id,
+            type=NotificationType.CAMPAIGN_COMPLETED,
+            title="Campaign completed",
+            summary=f"Campaign '{campaign.name}' finished sending.",
+            link=f"/app/campaigns/{campaign.id}",
+        )
     await session.commit()
     return await get_campaign_or_404(session, principal.tenant_id, campaign.id)
 

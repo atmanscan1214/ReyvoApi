@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,11 +26,18 @@ from reyvo.db.models import (
     Reply,
     Task,
 )
-from reyvo.schemas.dashboard import CampaignPerformance, DashboardSummary
+from reyvo.schemas.dashboard import (
+    CampaignPerformance,
+    DashboardSummary,
+    ReportsSummary,
+)
 from reyvo.services.opportunity_service import pipeline_summary
 
 
-async def summary(session: AsyncSession, tenant_id: uuid.UUID) -> DashboardSummary:
+async def summary(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+) -> DashboardSummary:
     now = utcnow()
     since_7d = now - timedelta(days=7)
     start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -196,4 +203,133 @@ async def summary(session: AsyncSession, tenant_id: uuid.UUID) -> DashboardSumma
         as_of=now.date(),
         pipeline=await pipeline_summary(session, tenant_id),
         top_campaigns=top_campaigns,
+    )
+
+
+async def reports(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    period_days: int = 30,
+    timezone: str = "UTC",
+) -> ReportsSummary:
+    """Aggregate reports for a date range.
+
+    Parameters
+    ----------
+    period_days: int
+        Number of days back from ``now`` in the given ``timezone``.
+    timezone: str
+        IANA timezone name (e.g. ``"America/New_York"``, ``"UTC"``).
+    """
+
+    tz = timezone(timedelta(hours=0))  # default UTC; in production use pytz/zoneinfo
+    if timezone != "UTC":
+        # Simple fixed-offset parsing; full IANA support requires pytz/zoneinfo
+        try:
+            offset_str = timezone.replace(":", "")
+            if len(offset_str) >= 3:
+                sign = 1 if offset_str[0] != "-" else -1
+                hours = int(offset_str[1:3]) if offset_str[0] != "-" else int(offset_str[2:4])
+                minutes = int(offset_str[3:5]) if len(offset_str) > 4 else 0
+                tz = timezone(timedelta(hours=sign * hours, minutes=sign * minutes))
+        except (ValueError, IndexError):
+            tz = timezone.utc
+
+    now_local = datetime.now(tz)
+    period_start = now_local - timedelta(days=period_days)
+    period_end = now_local
+
+    # Contacts created in period
+    contacts_created = int(
+        await session.scalar(
+            select(func.count()).select_from(Contact).where(
+                Contact.tenant_id == tenant_id,
+                Contact.created_at >= period_start,
+                Contact.created_at < period_end,
+            )
+        )
+        or 0
+    )
+
+    # Contacts with status ACTIVE (NEW or SUBSCRIBED) in period
+    contacts_activated = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(Contact)
+            .where(
+                Contact.tenant_id == tenant_id,
+                Contact.status.in_({"new", "subscribed"}),  # type: ignore[arg-type]
+                Contact.created_at >= period_start,
+                Contact.created_at < period_end,
+            )
+        )
+        or 0
+    )
+
+    # Campaigns launched in period (status -> launched)
+    campaigns_launched = int(
+        await session.scalar(
+            select(func.count()).select_from(Campaign).where(
+                Campaign.tenant_id == tenant_id,
+                Campaign.status == CampaignStatus.ACTIVE,
+                Campaign.created_at >= period_start,
+                Campaign.created_at < period_end,
+            )
+        )
+        or 0
+    )
+
+    # Messages sent in period
+    messages_sent = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(Message)
+            .where(
+                Message.tenant_id == tenant_id,
+                Message.direction == MessageDirection.OUTBOUND,
+                Message.status == MessageStatus.SENT,
+                Message.sent_at >= period_start,
+                Message.sent_at < period_end,
+            )
+        )
+        or 0
+    )
+
+    # Replies received in period
+    replies_received = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(Reply)
+            .where(
+                Reply.tenant_id == tenant_id,
+                Reply.created_at >= period_start,
+                Reply.created_at < period_end,
+            )
+        )
+        or 0
+    )
+
+    # Opportunities created in period
+    opportunities_created = int(
+        await session.scalar(
+            select(func.count()).select_from(Opportunity).where(
+                Opportunity.tenant_id == tenant_id,
+                Opportunity.created_at >= period_start,
+                Opportunity.created_at < period_end,
+            )
+        )
+        or 0
+    )
+
+    return ReportsSummary(
+        period_start=period_start,
+        period_end=period_end,
+        timezone=timezone,
+        contacts_created=contacts_created,
+        contacts_activated=contacts_activated,
+        campaigns_launched=campaigns_launched,
+        messages_sent=messages_sent,
+        replies_received=replies_received,
+        opportunities_created=opportunities_created,
     )

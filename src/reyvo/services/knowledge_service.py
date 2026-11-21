@@ -745,6 +745,8 @@ async def delete_conversation(
 async def purge_conversations_before(
     session: AsyncSession,
     cutoff: datetime,
+    *,
+    tenant_id: uuid.UUID | None = None,
 ) -> int:
     """Delete conversations whose last activity is older than ``cutoff``.
 
@@ -753,12 +755,15 @@ async def purge_conversations_before(
     conversations deleted.
     """
 
-    conversation_ids = select(ChatConversation.id).where(ChatConversation.updated_at < cutoff)
+    conditions = [ChatConversation.updated_at < cutoff]
+    if tenant_id is not None:
+        conditions.append(ChatConversation.tenant_id == tenant_id)
+    conversation_ids = select(ChatConversation.id).where(*conditions)
     await session.execute(
         delete(ChatMessage).where(ChatMessage.conversation_id.in_(conversation_ids))
     )
     result = await session.execute(
-        delete(ChatConversation).where(ChatConversation.updated_at < cutoff)
+        delete(ChatConversation).where(*conditions)
     )
     await session.commit()
     return int(result.rowcount or 0)

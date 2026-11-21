@@ -36,6 +36,7 @@ from reyvo.db.enums import (
     MembershipStatus,
     MessageDirection,
     MessageStatus,
+    NotificationType,
     OpportunityStage,
     ReplyCategory,
     SubscriptionStatus,
@@ -61,6 +62,9 @@ class Tenant(Base):
     workos_sso_connection_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[TenantStatus] = mapped_column(
         enum_column(TenantStatus), default=TenantStatus.TRIAL, nullable=False
+    )
+    sending_paused_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     plan_code: Mapped[str] = mapped_column(String(40), default="trial", nullable=False)
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -88,6 +92,15 @@ class User(Base):
     )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     mfa_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mfa_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    mfa_pending_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mfa_pending_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    mfa_pending_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    mfa_last_counter: Mapped[int] = mapped_column(Integer, default=-1, nullable=False)
+    verification_token: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Membership(Base):
@@ -112,6 +125,77 @@ class Membership(Base):
 
     user: Mapped[User] = relationship("User", lazy="selectin")
     tenant: Mapped[Tenant] = relationship("Tenant", lazy="selectin")
+
+
+class Invitation(Base):
+    __tablename__ = "invitations"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_invitations_token_hash"),
+        Index("ix_invitations_tenant_created", "tenant_id", "created_at"),
+        Index("ix_invitations_tenant_email_status", "tenant_id", "email", "status"),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    role: Mapped[MemberRole] = mapped_column(enum_column(MemberRole), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    accepted_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    tenant: Mapped[Tenant] = relationship("Tenant", lazy="selectin")
+    creator: Mapped[User | None] = relationship("User", foreign_keys=[created_by], lazy="selectin")
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+    __table_args__ = (
+        Index("ix_auth_sessions_user_tenant", "user_id", "tenant_id"),
+        Index("ix_auth_sessions_expiry", "expires_at"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MfaChallenge(Base):
+    __tablename__ = "mfa_challenges"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_mfa_challenges_token_hash"),
+        Index("ix_mfa_challenges_user_expiry", "user_id", "expires_at"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(20), default="login", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class EmailAccount(TenantMixin, Base):
@@ -146,6 +230,7 @@ class EmailAccount(TenantMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -232,6 +317,18 @@ class ContactListMember(TenantMixin, Base):
     )
 
 
+
+
+class Tag(TenantMixin, Base):
+    __tablename__ = "tags"
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_tag_tenant_name"),)
+
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    color: Mapped[str | None] = mapped_column(String(7), nullable=True)  # hex color without #
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
 class Segment(TenantMixin, Base):
     __tablename__ = "segments"
     __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_segment_tenant_name"),)
@@ -395,6 +492,7 @@ class Message(TenantMixin, Base):
     failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(120), nullable=True)
     error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     ai_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     is_test: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
@@ -518,6 +616,21 @@ class AuditLog(Base):
     request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
+class PlatformSettings(Base):
+    """Single-row platform controls that are not scoped to a tenant."""
+
+    __tablename__ = "platform_settings"
+
+    kill_switch_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    kill_switch_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    kill_switch_updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True
+    )
+    kill_switch_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class Plan(Base):
     __tablename__ = "plans"
 
@@ -553,6 +666,9 @@ class Subscription(Base):
     cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     seats: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    grace_period_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class UsageCounter(Base):
@@ -667,3 +783,56 @@ class ChatMessage(Base):
     prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class Notification(Base):
+    """One in-app notification for one user in one workspace.
+
+    The row deliberately carries only a title, a one-line summary and an app
+    link — never message or reply content — so no email built from it can
+    leak a message body (T44's done-when rule).
+    """
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        Index("ix_notifications_tenant_user_created", "tenant_id", "user_id", "created_at"),
+        Index("ix_notifications_tenant_user_read", "tenant_id", "user_id", "read_at"),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    type: Mapped[NotificationType] = mapped_column(
+        enum_column(NotificationType, length=32), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    summary: Mapped[str] = mapped_column(String(500), nullable=False)
+    link: Mapped[str] = mapped_column(String(500), nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    email_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+
+class NotificationPreference(Base):
+    """Per-user notification overrides for one workspace.
+
+    ``channels`` overrides the tenant defaults per type
+    (``{"<type>": {"in_app": bool, "email": bool}}``); ``digest`` is the
+    per-user opt-in for the daily/weekly email digest.
+    """
+
+    __tablename__ = "notification_preferences"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id", name="uq_notification_prefs_tenant_user"),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    channels: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    digest: Mapped[str] = mapped_column(String(10), default="off", nullable=False)

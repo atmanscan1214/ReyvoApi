@@ -16,6 +16,7 @@ class Principal:
     user: User
     tenant: Tenant
     membership: Membership
+    auth_session_id: uuid.UUID | None = None
 
     @property
     def user_id(self) -> uuid.UUID:

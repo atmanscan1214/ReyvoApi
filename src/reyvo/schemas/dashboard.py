@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
@@ -35,3 +35,15 @@ class DashboardSummary(BaseModel):
     as_of: date
     pipeline: list[PipelineSummary] = Field(default_factory=list)
     top_campaigns: list[CampaignPerformance] = Field(default_factory=list)
+
+
+class ReportsSummary(BaseModel):
+    period_start: datetime
+    period_end: datetime
+    timezone: str
+    contacts_created: int = 0
+    contacts_activated: int = 0
+    campaigns_launched: int = 0
+    messages_sent: int = 0
+    replies_received: int = 0
+    opportunities_created: int = 0

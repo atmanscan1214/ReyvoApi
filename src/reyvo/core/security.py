@@ -49,12 +49,19 @@ def create_access_token(
     user_id: uuid.UUID,
     tenant_id: uuid.UUID,
     role: str,
+    session_id: uuid.UUID,
     expires_delta: timedelta | None = None,
 ) -> str:
     settings = get_settings()
     delta = expires_delta or timedelta(minutes=settings.access_token_expire_minutes)
     return _encode_token(
-        {"sub": str(user_id), "tid": str(tenant_id), "role": role, "type": "access"},
+        {
+            "sub": str(user_id),
+            "tid": str(tenant_id),
+            "role": role,
+            "sid": str(session_id),
+            "type": "access",
+        },
         delta,
     )
 
@@ -63,12 +70,18 @@ def create_refresh_token(
     *,
     user_id: uuid.UUID,
     tenant_id: uuid.UUID,
+    session_id: uuid.UUID,
     expires_delta: timedelta | None = None,
 ) -> str:
     settings = get_settings()
     delta = expires_delta or timedelta(days=settings.refresh_token_expire_days)
     return _encode_token(
-        {"sub": str(user_id), "tid": str(tenant_id), "type": "refresh"},
+        {
+            "sub": str(user_id),
+            "tid": str(tenant_id),
+            "sid": str(session_id),
+            "type": "refresh",
+        },
         delta,
     )
 

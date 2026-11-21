@@ -17,6 +17,7 @@ class EmailAccountRead(ORMModel):
     from_name: str | None
     reply_to: str | None
     status: EmailAccountStatus
+    is_paused: bool = False
     daily_cap: int
     hourly_cap: int
     ramp_stage: int
@@ -33,6 +34,7 @@ class EmailAccountUpdate(BaseModel):
     signature_html: str | None = None
     daily_cap: int | None = Field(default=None, ge=1, le=2_000)
     hourly_cap: int | None = Field(default=None, ge=1, le=500)
+    is_paused: bool | None = None
 
 
 class OAuthStartResponse(BaseModel):

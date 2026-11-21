@@ -196,6 +196,19 @@ async def test_enrollment_message_builder_uses_profile(app, client, register_acc
     contact = await _create_candidate(client, headers)
     campaign = await _create_campaign(client, headers, contact["id"], ai_generated=True)
 
+    # Set workspace physical address required for campaign launch
+    physical_address = {
+        "line1": "123 Main St",
+        "city": "Austin",
+        "postal": "78701",
+        "country": "USA",
+    }
+    await client.patch(
+        "/api/v1/tenants/current",
+        json={"physical_address": physical_address},
+        headers=headers,
+    )
+
     for action in ("submit", "approve", "launch"):
         response = await client.post(
             f"/api/v1/campaigns/{campaign['id']}/{action}", headers=headers

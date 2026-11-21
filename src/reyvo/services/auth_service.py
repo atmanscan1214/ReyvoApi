@@ -30,8 +30,9 @@ from reyvo.db.enums import (
     TenantStatus,
     UserStatus,
 )
-from reyvo.db.models import Membership, Subscription, Tenant, User
+from reyvo.db.models import AuthSession, Membership, Subscription, Tenant, User
 from reyvo.schemas.auth import LoginRequest, RegisterRequest, TokenPair
+from reyvo.services import audit_service
 
 
 def _ensure_tenant_usable(tenant: Tenant) -> None:
@@ -44,16 +45,51 @@ def _ensure_user_active(user: User) -> None:
         raise ForbiddenError("This user account is disabled.")
 
 
-def build_token_pair(principal: Principal) -> TokenPair:
+async def build_token_pair(
+    session: AsyncSession,
+    principal: Principal,
+    *,
+    metadata: dict[str, str | None] | None = None,
+    auth_session_id: uuid.UUID | None = None,
+) -> TokenPair:
     settings = get_settings()
+    now = utcnow()
+    if auth_session_id is None:
+        auth_session = AuthSession(
+            user_id=principal.user_id,
+            tenant_id=principal.tenant_id,
+            user_agent=(metadata or {}).get("user_agent"),
+            ip_address=(metadata or {}).get("ip_address"),
+            last_used_at=now,
+            expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+        )
+        session.add(auth_session)
+        principal.user.last_login_at = now
+        await audit_service.record(
+            session,
+            tenant_id=principal.tenant_id,
+            action="auth.login",
+            actor_id=principal.user_id,
+            entity_type="user",
+            entity_id=principal.user_id,
+            ip_address=(metadata or {}).get("ip_address"),
+            user_agent=(metadata or {}).get("user_agent"),
+            request_id=(metadata or {}).get("request_id"),
+        )
+        await session.commit()
+        await session.refresh(auth_session)
+        auth_session_id = auth_session.id
+
     access_token = create_access_token(
         user_id=principal.user_id,
         tenant_id=principal.tenant_id,
         role=principal.role,
+        session_id=auth_session_id,
     )
     refresh_token = create_refresh_token(
         user_id=principal.user_id,
         tenant_id=principal.tenant_id,
+        session_id=auth_session_id,
     )
     return TokenPair(
         access_token=access_token,
@@ -149,7 +185,6 @@ async def authenticate(session: AsyncSession, payload: LoginRequest) -> Principa
     tenant = membership.tenant
     _ensure_tenant_usable(tenant)
 
-    user.last_login_at = utcnow()
     await session.commit()
     return Principal(user=user, tenant=tenant, membership=membership)
 
@@ -159,8 +194,21 @@ async def principal_from_access_token(session: AsyncSession, token: str) -> Prin
     try:
         user_id = uuid.UUID(str(claims["sub"]))
         tenant_id = uuid.UUID(str(claims["tid"]))
+        session_id = uuid.UUID(str(claims["sid"]))
     except (KeyError, ValueError) as exc:
         raise UnauthorizedError("The access token is malformed.") from exc
+
+    auth_session = await session.scalar(
+        select(AuthSession).where(
+            AuthSession.id == session_id,
+            AuthSession.user_id == user_id,
+            AuthSession.tenant_id == tenant_id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > utcnow(),
+        )
+    )
+    if auth_session is None:
+        raise UnauthorizedError("This sign-in has ended. Please sign in again.")
 
     stmt = (
         select(Membership)
@@ -173,7 +221,12 @@ async def principal_from_access_token(session: AsyncSession, token: str) -> Prin
 
     _ensure_user_active(membership.user)
     _ensure_tenant_usable(membership.tenant)
-    return Principal(user=membership.user, tenant=membership.tenant, membership=membership)
+    return Principal(
+        user=membership.user,
+        tenant=membership.tenant,
+        membership=membership,
+        auth_session_id=auth_session.id,
+    )
 
 
 async def refresh(
@@ -183,11 +236,24 @@ async def refresh(
     try:
         user_id = uuid.UUID(str(claims["sub"]))
         token_tenant_id = uuid.UUID(str(claims["tid"]))
+        session_id = uuid.UUID(str(claims["sid"]))
     except (KeyError, ValueError) as exc:
         raise UnauthorizedError("The refresh token is malformed.") from exc
 
     if tenant_id is not None and tenant_id != token_tenant_id:
         raise UnauthorizedError("The refresh token does not belong to this workspace.")
+
+    auth_session = await session.scalar(
+        select(AuthSession).where(
+            AuthSession.id == session_id,
+            AuthSession.user_id == user_id,
+            AuthSession.tenant_id == token_tenant_id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > utcnow(),
+        )
+    )
+    if auth_session is None:
+        raise UnauthorizedError("This sign-in has ended. Please sign in again.")
 
     stmt = (
         select(Membership)
@@ -203,4 +269,11 @@ async def refresh(
 
     _ensure_user_active(membership.user)
     _ensure_tenant_usable(membership.tenant)
-    return Principal(user=membership.user, tenant=membership.tenant, membership=membership)
+    auth_session.last_used_at = utcnow()
+    await session.commit()
+    return Principal(
+        user=membership.user,
+        tenant=membership.tenant,
+        membership=membership,
+        auth_session_id=auth_session.id,
+    )

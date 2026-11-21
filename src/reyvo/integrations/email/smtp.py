@@ -67,20 +67,50 @@ class SmtpAdapter:
             client.login(self._username, self._password)
 
     def _send_blocking(self, message: EmailMessage) -> SendResult:
-        client = self._connection()
+        try:
+            client = self._connection()
+        except OSError as exc:
+            raise EmailProviderError(
+                f"SMTP connection failed: {exc}", code="smtp_unavailable"
+            ) from exc
         try:
             self._authenticate(client)
             refused = client.send_message(message) or {}
             if refused:
                 raise EmailProviderError(
-                    "SMTP relay refused recipient(s): " + ", ".join(sorted(refused))
+                    "SMTP relay refused recipient(s): " + ", ".join(sorted(refused)),
+                    retryable=False,
+                    code="smtp_recipient_refused",
                 )
-        except smtplib.SMTPException as exc:
-            raise EmailProviderError(f"SMTP send failed: {exc}") from exc
+        except EmailProviderError:
+            raise
+        except smtplib.SMTPAuthenticationError as exc:
+            raise EmailProviderError(
+                f"SMTP authentication failed: {exc}",
+                retryable=False,
+                code="smtp_auth_failed",
+            ) from exc
+        except smtplib.SMTPRecipientsRefused as exc:
+            raise EmailProviderError(
+                f"SMTP relay refused recipient(s): {exc.recipients}",
+                retryable=False,
+                code="smtp_recipient_refused",
+            ) from exc
+        except smtplib.SMTPResponseException as exc:
+            retryable = 400 <= exc.smtp_code < 500
+            raise EmailProviderError(
+                f"SMTP send failed ({exc.smtp_code}): {exc.smtp_error!r}",
+                retryable=retryable,
+                code="smtp_transient" if retryable else "smtp_rejected",
+            ) from exc
+        except (smtplib.SMTPException, OSError) as exc:
+            raise EmailProviderError(
+                f"SMTP send failed: {exc}", code="smtp_unavailable"
+            ) from exc
         finally:
             try:
                 client.quit()
-            except smtplib.SMTPException:
+            except (smtplib.SMTPException, OSError):
                 client.close()
 
         message_id = str(message["Message-ID"] or "")
@@ -90,15 +120,28 @@ class SmtpAdapter:
         )
 
     def _verify_blocking(self) -> None:
-        client = self._connection()
+        try:
+            client = self._connection()
+        except OSError as exc:
+            raise EmailProviderError(
+                f"SMTP connection failed: {exc}", code="smtp_unavailable"
+            ) from exc
         try:
             self._authenticate(client)
-        except smtplib.SMTPException as exc:
-            raise EmailProviderError(f"SMTP connection failed: {exc}") from exc
+        except smtplib.SMTPAuthenticationError as exc:
+            raise EmailProviderError(
+                f"SMTP authentication failed: {exc}",
+                retryable=False,
+                code="smtp_auth_failed",
+            ) from exc
+        except (smtplib.SMTPException, OSError) as exc:
+            raise EmailProviderError(
+                f"SMTP connection failed: {exc}", code="smtp_unavailable"
+            ) from exc
         finally:
             try:
                 client.quit()
-            except smtplib.SMTPException:
+            except (smtplib.SMTPException, OSError):
                 client.close()
 
     async def verify_connection(self) -> None:

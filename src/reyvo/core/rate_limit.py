@@ -18,11 +18,12 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from redis.asyncio import Redis
-from redis.exceptions import RedisError
+from reyvo.core.redis import RedisError, get_redis
 
-from reyvo.core.redis import get_redis
+if TYPE_CHECKING:  # pragma: no cover
+    from redis.asyncio import Redis
 
 logger = logging.getLogger(__name__)
 

@@ -12,7 +12,7 @@ from reyvo.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
 from reyvo.core.utils import is_valid_email, normalize_email, utcnow
-from reyvo.db.enums import ContactStatus, ImportStatus
+from reyvo.db.enums import ContactStatus, ImportStatus, NotificationType
 from reyvo.db.models import (
     Company,
     Contact,
@@ -27,8 +27,9 @@ from reyvo.schemas.contact import (
     ImportErrorRow,
     ImportReport,
 )
-from reyvo.services import audit_service, company_service
+from reyvo.services import audit_service, company_service, notification_service
 from reyvo.services.suppression_service import is_suppressed
+from reyvo.workers.queue import enqueue_job
 
 
 def _display_name(
@@ -416,6 +417,22 @@ async def import_contacts_csv(
             "errors": len(errors),
         },
     )
+    parts = [f"{imported} contact{'s' if imported != 1 else ''} imported"]
+    if duplicates:
+        parts.append(f"{duplicates} duplicate{'s' if duplicates != 1 else ''} skipped")
+    if suppressed_count:
+        parts.append(f"{suppressed_count} suppressed")
+    await notification_service.notify(
+        session,
+        tenant_id=principal.tenant_id,
+        type=NotificationType.IMPORT_COMPLETED,
+        title="Import completed",
+        summary=f"{' · '.join(parts)} from {filename}.",
+        link="/app/imports",
+    )
+    await notification_service.notify_quota_warning(
+        session, tenant_id=principal.tenant_id
+    )
     await session.commit()
 
     return ImportReport(
@@ -428,6 +445,31 @@ async def import_contacts_csv(
         error_count=len(errors),
         errors=errors,
     )
+
+
+async def enqueue_import_job(
+    session: AsyncSession, principal: Principal, *,
+    filename: str,
+    content: bytes,
+) -> str | None:
+    """Enqueue the CSV import as a background job.
+
+    Returns the Arq job ID if Redis is available, otherwise None.
+    The API layer (``import_contacts``) creates the ``ImportJob`` and
+    decides whether to return a ``QUEUED`` report or fall back to
+    synchronous processing based on this result.
+    """
+
+    mapping = {"email": "email"}  # default mapping; will be enriched by the worker
+    job_id = await enqueue_job(
+        "process_import_csv",
+        str(principal.tenant_id),
+        filename,
+        content,
+        mapping,
+        str(principal.user_id),
+    )
+    return job_id
 
 
 async def export_contacts_csv(session: AsyncSession, tenant_id: uuid.UUID) -> str:

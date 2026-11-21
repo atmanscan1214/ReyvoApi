@@ -16,12 +16,12 @@ For full installation, local PostgreSQL setup, the demo account, WorkOS SSO, and
 | Migrations | Alembic |
 | Auth | JWT access/refresh tokens, Argon2id password hashing |
 | Tenant isolation | Application-scoped queries plus PostgreSQL RLS helpers |
-| Email providers | Gmail API and Microsoft Graph adapters (per-user mailboxes) |
-| Email server | Brevo for platform/transactional email and as a campaign-send (ESP) path, alongside Gmail/Graph (reference stack; planned) |
+| Email providers | Gmail API, Microsoft Graph, and authenticated SMTP relays (Brevo, SES, Postmark) |
+| Email server | Any SMTP relay for campaign sending and test sends (Brevo is the reference provider) |
 | Identity | WorkOS SSO (optional) alongside local JWT auth |
 | AI | Semantic Kernel prompt functions for drafting (the AI email-template engine), grounded knowledge-base chat, and embeddings (OpenAI-compatible endpoint) |
 | Billing | Stripe (optional at runtime) |
-| Background jobs | Arq + Redis (optional; in-process fallback for rate limits) |
+| Background jobs | Arq + Redis (optional; sender loop runs standalone, in-process fallback for rate limits) |
 | Tests | pytest + httpx + SQLite (aiosqlite) |
 
 > **Reference stack for further development.** The AI email-template engine is
@@ -72,6 +72,25 @@ API with the bundled Selector-loop factory instead:
 ```powershell
 uv run uvicorn reyvo.main:app --reload --port 8000 --loop reyvo.dev:selector_loop_factory
 ```
+
+Or use the bundled dev entry point, which sets the Windows loop for you:
+
+```powershell
+uv run python -m reyvo.dev
+```
+
+### Interpreter check
+
+`ModuleNotFoundError` for `redis`, `openai`, `semantic_kernel`, or `fastapi` means the process is
+not using the project environment, not that a package is missing. This should print the venv path:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import sys; print(sys.executable)"
+```
+
+and `uv sync --check` should report `Would make no changes`. Point your IDE at
+`.venv\Scripts\python.exe` and prefer `uv run python -m reyvo.dev` over a bare `python` or `py`,
+which may resolve to a separate installation.
 
 Open:
 
@@ -272,8 +291,8 @@ and the next reindex regenerates them.
 | Companies | CRUD under `/api/v1/companies` |
 | Contacts | CRUD, CSV import/export, lists under `/api/v1/contacts` and `/api/v1/lists` |
 | Suppressions | List/add/remove under `/api/v1/suppressions` |
-| Inboxes | OAuth start/callback, list, update caps, disconnect under `/api/v1/email-accounts` |
-| Campaigns | CRUD, submit/approve/launch/pause/resume, preview, enrollments |
+| Inboxes | OAuth start/callback, SMTP registration, list, update caps, test send, disconnect under `/api/v1/email-accounts` |
+| Campaigns | CRUD, submit/approve/launch/pause/resume, per-step approve/reject, preview, enrollments |
 | Replies | List/update replies, create tasks |
 | Pipeline | Opportunities and tasks |
 | Dashboard | `GET /api/v1/dashboard/summary` |
@@ -293,6 +312,9 @@ All tenant-scoped routes derive the tenant from the access token. Clients cannot
 5. If a user belongs to multiple tenants, `POST /auth/login` requires `tenant_slug`.
 
 Passwords are hashed with Argon2id. Provider tokens are encrypted with Fernet envelope encryption before storage.
+Access and refresh tokens are bound to server-tracked sessions. After applying the security migration,
+existing tokens without a session record are rejected and users must sign in again. Password changes
+and MFA disablement revoke other active sessions for the account.
 
 ### Enterprise SSO with WorkOS
 
@@ -329,21 +351,33 @@ organization/connection. `return_to` must be same-origin with `CORS_ORIGINS` or
 
 ## Background work
 
-The HTTP API deliberately does **not** send bulk email inline. Redis-backed background jobs
-run in a separate Arq worker process, created in `reyvo/workers/worker.py` and sharing the same
-database and `REDIS_URL` as the API.
+The HTTP API deliberately does **not** send bulk email inline. There are two process options,
+and neither is required for the API to serve requests:
 
 ```bash
-# Long-running worker (also the docker-compose `worker` service)
+# Send loop, no Redis needed (also the docker-compose `sender` service)
+python -m reyvo.workers.sender
+
+# Arq worker for scheduled jobs; requires REDIS_URL
 python -m reyvo.workers.worker
 # or
 arq reyvo.workers.worker.WorkerSettings --check   # connectivity check
 ```
 
-Scheduled jobs:
+Redis is disabled by default: `REDIS_URL` is blank in `.env.example`, so no connection is
+attempted, rate limiting stays in-process, and the API refuses to enqueue jobs. With Redis
+unconfigured, `python -m reyvo.workers.worker` logs an explanatory error and exits instead of
+retrying `localhost:6379`. Enable it by setting `REDIS_URL` and `BACKGROUND_JOBS_ENABLED=true`;
+`docker compose --profile redis up` provides a bundled server.
 
-- `send_due_enrollments` — sender scaffold pass every 30 seconds. It still refuses to send
-  until the provider call lands, but the scheduling and process boundary are in place.
+Scheduled jobs (Arq worker, Redis required):
+
+- `send_due_enrollments` — sender pass every 30 seconds. It renders due enrollments, enforces
+  suppression, sending windows and per-inbox/campaign caps, sends through the inbox provider or
+  SMTP relay, persists the message and advances the enrollment. `OUTBOUND_SENDING_ENABLED=false`
+  keeps the worker in dry-run mode. Transient failures (4xx relay errors, timeouts, 429/5xx
+  provider responses) are retried with exponential backoff up to `SEND_MAX_ATTEMPTS`; permanent
+  failures (authentication, unverified sender, rejected recipient) stop the enrollment at once.
 - `cleanup_chat_history` — daily at 03:00, deletes conversations inactive for
   `CHAT_RETENTION_DAYS` (default 90; `0` disables). Messages are deleted explicitly so the
   job behaves identically on SQLite and PostgreSQL.
@@ -365,6 +399,49 @@ Planned jobs still to land:
 - `classify.reply` — rules + AI reply classification.
 - `report.rollup` — daily campaign/tenant/inbox metrics.
 
+## SMTP sending
+
+The `smtp` provider sends through a deployment-level authenticated relay instead of per-inbox
+OAuth. Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` and a verified
+`SMTP_FROM_EMAIL`. Port 587 uses STARTTLS; set `SMTP_USE_SSL=true` for implicit TLS (usually
+port 465). `SMTP_STARTTLS=false` disables the upgrade for local test servers.
+
+1. `POST /api/v1/email-accounts/smtp` registers the configured sender as a connected inbox for
+   the current workspace, so campaigns can select it like any other inbox.
+2. `POST /api/v1/email-accounts/{id}/test` sends one real message. Pass `{"to_email": "...",
+   "subject": "...", "message": "..."}`; `SMTP_TEST_RECIPIENT` supplies the default recipient.
+3. Set `OUTBOUND_SENDING_ENABLED=true` to let the worker send campaign email. The worker still
+   checks suppression, the sending window, the kill switch, and per-inbox daily/hourly caps.
+
+### Bounce and complaint webhooks
+
+Point the relay's bounce/complaint webhook at `POST /api/v1/webhooks/email` and set
+`EMAIL_WEBHOOK_SECRET`. Callers must send the shared secret in `X-Reyvo-Webhook-Token`; the
+endpoint returns 503 while the secret is unset, so an unauthenticated URL is never live.
+
+```json
+{
+  "event": "hard_bounce",
+  "email": "lead@example.com",
+  "message-id": "<...@your-domain>",
+  "reason": "550 5.1.1 no such user"
+}
+```
+
+`message-id` is the RFC Message-ID the sender stored on the message, so a report is matched back
+to the message, enrollment and contact. `event_id` is optional; when the provider does not send
+one it is derived from the event, message and recipient, and duplicates are ignored.
+
+| Event | Effect |
+|---|---|
+| `hard_bounce`, `blocked`, `invalid` | Message marked bounced, enrollment stopped, address suppressed (`hard_bounce`), contact marked bounced and email invalid |
+| `soft_bounce`, `deferred` | Logged in `webhook_events`; the sender's retry policy owns the retry |
+| `spam`, `complaint` | Address suppressed (`complaint`), contact unsubscribed |
+| `unsubscribe`, `unsubscribed` | Address suppressed (`unsubscribe`), contact unsubscribed |
+
+Reports that do not match a stored outbound message are logged but change nothing, so a shared
+relay cannot suppress an address in another workspace.
+
 ## Configuration
 
 See `.env.example`. Important settings:
@@ -377,15 +454,23 @@ See `.env.example`. Important settings:
 | `AUTO_CREATE_TABLES` | Dev-only schema bootstrap |
 | `GOOGLE_*` | Gmail OAuth client |
 | `MICROSOFT_*` | Microsoft Graph OAuth client |
-| `BREVO_*` | Brevo transactional-email server (`API_KEY`, `SENDER_EMAIL`, `SENDER_NAME`); planned |
+| `SMTP_HOST` / `SMTP_PORT` | Authenticated SMTP relay (Brevo, SES, Postmark); port 587 uses STARTTLS |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | SMTP relay credentials |
+| `SMTP_FROM_EMAIL` / `SMTP_FROM_NAME` | Verified sender address and display name |
+| `SMTP_STARTTLS` / `SMTP_USE_SSL` | Transport security for the relay |
+| `SMTP_TEST_RECIPIENT` | Optional default recipient for the inbox test endpoint |
+| `OUTBOUND_SENDING_ENABLED` | Platform-wide send kill switch; keep `false` until tested |
+| `SEND_MAX_ATTEMPTS` | Total send attempts per step before the enrollment is stopped (default 3) |
+| `SEND_RETRY_BACKOFF_SECONDS` | Base delay for exponential retry backoff (default 300s, capped at 2h) |
+| `EMAIL_WEBHOOK_SECRET` | Shared secret for relay bounce/complaint webhooks; the endpoint is disabled until it is set |
 | `AI_*` | AI drafting/chat endpoint (`AI_EMBEDDING_MODEL` enables semantic retrieval) |
 | `DESIGN_DOC_PATH` | Word document ingested into the knowledge base |
 | `KNOWLEDGE_TOP_K` | Default number of chunks retrieved per question |
 | `KNOWLEDGE_CHAT_ACCESS` | `platform_admin` (default) or `members` |
 | `AI_CHAT_RATE_LIMIT_PER_MINUTE` | Per-user chat/search limit; `0` disables it |
-| `REDIS_URL` | Shared rate limiting and Arq job queue; blank disables both |
+| `REDIS_URL` | Optional shared rate limiting and Arq job queue; blank disables both |
 | `REDIS_TIMEOUT_SECONDS` | Redis connect/command timeout |
-| `BACKGROUND_JOBS_ENABLED` | Disable API job enqueue while keeping Redis rate limits |
+| `BACKGROUND_JOBS_ENABLED` | Must be `true` alongside `REDIS_URL` to enqueue jobs |
 | `CHAT_RETENTION_DAYS` | Chat cleanup window; `0` keeps conversations forever |
 | `WORKOS_*` | Optional WorkOS enterprise SSO (`API_KEY`, `CLIENT_ID`, `REDIRECT_URI`, `WEBHOOK_SECRET`) |
 | `STRIPE_*` | Billing and webhook verification |
@@ -403,17 +488,25 @@ uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_
 - Set `AUTO_CREATE_TABLES=false` and apply migrations with `alembic upgrade head`.
 - Enable the RLS policies in `scripts/enable_rls.sql`.
 - Use a secrets manager for `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, provider credentials, and Stripe keys.
-- Configure a real email provider OAuth app; Google restricted scopes require verification.
+- Configure a real email provider OAuth app or SMTP relay; Google restricted scopes require verification.
+- Verify the SMTP sender address/domain with the relay before enabling `OUTBOUND_SENDING_ENABLED`.
 - For enterprise SSO, register the WorkOS redirect URI (`/api/v1/auth/sso/callback`) and keep the API key in the secrets manager.
-- Redis powers shared AI rate limiting and the Arq background worker; see
-  [Background work](#background-work) for the schedule and fallback behaviour.
-- Run the worker (`python -m reyvo.workers.worker`) alongside the API. Both processes need the
-  same `REDIS_URL`; the API still serves requests if Redis is briefly unavailable.
+- Redis is optional. Without `REDIS_URL` the API uses in-process rate limiting and the sender
+  runs standalone (`python -m reyvo.workers.sender`); scheduled jobs need Redis.
+- Run the Arq worker (`python -m reyvo.workers.worker`) alongside the API when Redis is enabled.
+  Both processes need the same `REDIS_URL`; the API still serves requests if Redis is briefly
+  unavailable.
 - Treat assistant answers as plain text: render them with escaping or a sanitizing Markdown
   renderer, never as raw HTML. `[n]` markers are resolved to citations by the UI.
 - Chat messages can contain customer-entered data. Include conversations and messages in the
   retention/deletion jobs and audit policy before enabling the assistant for members.
-- The current scaffold intentionally leaves the actual send loop and reply-sync webhooks as explicit extension points; do not enable production sending until those are implemented and tested.
+- The sender worker now performs live sends when `OUTBOUND_SENDING_ENABLED=true`; relay
+  bounce/complaint reports are handled by `POST /api/v1/webhooks/email`, while reply-sync webhooks
+  remain an extension point. Keep the kill switch off until SMTP or OAuth delivery has been
+  verified in the target environment.
+- Requests to `/v1/*` (for example `GET /v1/models` from an OpenAI-style client) still return
+  404, but they are excluded from the uvicorn access log by `reyvo/core/access_log.py`. Real
+  `/api/v1` traffic is logged normally.
 
 ## Status
 
@@ -427,19 +520,22 @@ Implemented in this scaffold:
 - Companies, contacts, CSV import/export, lists
 - Suppressions and public unsubscribe
 - Email account listing, OAuth URL generation/callback, encrypted token storage
-- Campaign lifecycle, preflight, enrollment creation, preview rendering
+- SMTP inbox registration and real test sends through an authenticated relay
+- Campaign lifecycle, preflight, enrollment creation, per-step approvals, preview rendering
+- Live sender worker with suppression, sending-window, cap checks, retry/backoff and enrollment advancement
+- Bounce, complaint and unsubscribe webhook ingestion from the sending relay
 - Knowledge-base ingestion (heading-aware docx chunking), hybrid retrieval, and grounded chat with citations and conversation persistence
 - Replies read/update, tasks, opportunities
 - Dashboard counts
 - Platform admin tenant management
 - Stripe plan/subscription read and webhook skeleton
 - Alembic migrations and PostgreSQL RLS policy script
-- Tests and Docker Compose (164 passing)
+- Tests and Docker Compose (192 passing)
 
 Explicit next steps:
 
-- Implement the send worker and provider retry/rate-limit logic.
 - Add Gmail Pub/Sub and Graph subscription webhook verification and reply ingestion.
 - Add AI classification and approval queues.
 - Automate RLS policy application in the migration/deploy pipeline.
-- Add Brevo as the email server: platform notifications (verification, invites, billing) and a campaign-send (ESP) path alongside Gmail/Graph.
+- Use the SMTP transport for platform notifications (verification, invites, billing) in addition
+  to campaign sends.

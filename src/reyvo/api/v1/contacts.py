@@ -8,7 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from reyvo.api.deps import get_pagination, get_principal
 from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
-from reyvo.db.enums import ContactStatus
+from reyvo.db.enums import ContactStatus, ImportStatus
+from reyvo.db.models import ImportJob
 from reyvo.db.session import get_db
 from reyvo.schemas.common import MessageResponse, Page
 from reyvo.schemas.contact import (
@@ -61,11 +62,26 @@ async def import_contacts(
     principal: Principal = Depends(get_principal),
 ) -> ImportReport:
     content = await file.read()
+    # Enqueue the import as a background job; fall back to synchronous processing
+    # if the queue is unavailable (Redis not configured).
+    arq_job_id = await contact_service.enqueue_import_job(
+        session, principal, filename=file.filename or "contacts.csv", content=content
+    )
+    if arq_job_id is not None:
+        # Queue available: enqueue and return immediately with QUEUED status
+        return ImportReport(
+            import_id=arq_job_id,
+            status=ImportStatus.QUEUED.value,
+            row_count=0,
+            imported_count=0,
+            duplicate_count=0,
+            suppressed_count=0,
+            error_count=0,
+            errors=[],
+        )
+    # Queue unavailable: process synchronously for backward compatibility
     return await contact_service.import_contacts_csv(
-        session,
-        principal,
-        filename=file.filename or "contacts.csv",
-        content=content,
+        session, principal, filename=file.filename or "contacts.csv", content=content
     )
 
 
@@ -203,3 +219,25 @@ async def delete_list(
 ) -> Response:
     await contact_service.delete_list(session, principal, list_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/import/{job_id}", response_model=ImportReport)
+async def import_status(
+    job_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+) -> ImportReport:
+    job = await session.get(ImportJob, job_id)
+    if job is None or job.tenant_id != principal.tenant_id:
+        from reyvo.core.exceptions import NotFoundError
+        raise NotFoundError("Import job not found.")
+    return ImportReport(
+        import_id=job.id,
+        status=job.status.value,
+        row_count=job.row_count,
+        imported_count=job.imported_count,
+        duplicate_count=job.duplicate_count,
+        suppressed_count=job.suppressed_count,
+        error_count=job.error_count,
+        errors=[],
+    )

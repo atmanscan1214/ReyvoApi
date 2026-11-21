@@ -4,17 +4,26 @@ Jobs are optional: when ``REDIS_URL`` is blank or ``BACKGROUND_JOBS_ENABLED`` is
 false the helpers return ``None`` and callers should fall back to synchronous
 work. Enqueue failures are logged and surfaced as ``None`` rather than failing a
 request, so a Redis outage degrades the API instead of taking it down.
+
+The ``arq`` package is optional at runtime too: without it the queue reports as
+disabled instead of raising on import.
 """
 
 from __future__ import annotations
 
 import logging
-
-from arq import create_pool
-from arq.connections import ArqRedis, RedisSettings
-from redis.exceptions import RedisError
+from typing import Any
 
 from reyvo.core.config import get_settings
+from reyvo.core.redis import RedisError
+
+try:
+    from arq import create_pool
+    from arq.connections import ArqRedis, RedisSettings
+except ModuleNotFoundError:  # pragma: no cover - depends on the environment
+    create_pool = None  # type: ignore[assignment]
+    ArqRedis = Any  # type: ignore[misc,assignment]
+    RedisSettings = None  # type: ignore[misc,assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +35,7 @@ def job_redis_settings() -> RedisSettings | None:
     """Build Arq connection settings from ``REDIS_URL``."""
 
     url = get_settings().redis_url
-    if not url:
+    if not url or RedisSettings is None:
         return None
     try:
         settings = RedisSettings.from_dsn(url)
@@ -43,6 +52,12 @@ async def get_job_queue() -> ArqRedis | None:
     global _queue
     settings = get_settings()
     if not settings.redis_url or not settings.background_jobs_enabled:
+        return None
+    if create_pool is None:
+        logger.warning(
+            "REDIS_URL is set but the 'arq' package is not installed; "
+            "background jobs stay disabled."
+        )
         return None
     if _queue is None:
         redis_settings = job_redis_settings()

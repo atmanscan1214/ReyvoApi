@@ -56,3 +56,18 @@ class MeResponse(BaseModel):
     user: UserRead
     tenant: TenantSummary
     role: str
+
+
+class VerifyRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=255)
+
+
+class ResetPasswordRequest(BaseModel):
+    user_id: uuid.UUID = Field(min_length=1, max_length=36)
+    token: str = Field(min_length=1, max_length=255)
+
+
+class ProfileUpdate(BaseModel):
+    full_name: str | None = Field(default=None, max_length=255)
+    timezone: str | None = Field(default=None, max_length=64)
+    physical_address: dict[str, Any] | None = Field(default=None)

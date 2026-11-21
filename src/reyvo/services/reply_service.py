@@ -10,9 +10,10 @@ from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
 from reyvo.core.utils import utcnow
 from reyvo.db.enums import ReplyCategory, TaskStatus
-from reyvo.db.models import Contact, Membership, Reply, Task
+from reyvo.db.models import Contact, Membership, Message, Reply, Task
 from reyvo.schemas.reply import TaskCreate, TaskUpdate
 from reyvo.services import audit_service
+from reyvo.services.ai_service import classify_reply_text
 
 
 async def list_replies(
@@ -71,8 +72,25 @@ async def update_reply(
         reply.assigned_to = assigned_to
     if category is not None:
         reply.category = category
-        reply.classified_by = "user"
-        reply.needs_review = False
+        # Classify using the associated message body if available
+        if reply.message_id is not None:
+            message = await session.scalar(
+                select(Message).where(Message.id == reply.message_id)
+            )
+            reply_text = (message.body_text or message.body_html or "")[:1000]
+        else:
+            reply_text = reply.snippet or ""
+        classified_category, confidence, should_review = classify_reply_text(
+            reply_text or ""
+        )
+        classified_by_val = (
+            classified_category.value
+            if hasattr(classified_category, "value")
+            else str(classified_category)
+        )
+        reply.classified_by = classified_by_val
+        reply.confidence = confidence
+        reply.needs_review = should_review
     if needs_review is not None:
         reply.needs_review = needs_review
 
@@ -182,6 +200,18 @@ async def list_tasks(
     return list((await session.scalars(stmt)).all()), total
 
 
+
+
+async def delete_task(
+    session: AsyncSession, tenant_id: uuid.UUID, task_id: uuid.UUID
+) -> None:
+    task = await session.scalar(
+        select(Task).where(Task.id == task_id, Task.tenant_id == tenant_id)
+    )
+    if task is None:
+        return
+    await session.delete(task)
+    await session.commit()
 async def update_task(
     session: AsyncSession, principal: Principal, task_id: uuid.UUID, payload: TaskUpdate
 ) -> Task:

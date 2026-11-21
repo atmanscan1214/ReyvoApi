@@ -51,6 +51,15 @@ async def create_task(
 
 
 @router.patch("/{task_id}", response_model=TaskRead)
+
+
+@router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_task(
+    task_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+) -> None:
+    await reply_service.delete_task(session, principal.tenant_id, task_id)
 async def update_task(
     task_id: uuid.UUID,
     payload: TaskUpdate,

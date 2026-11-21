@@ -104,6 +104,31 @@ async def update_settings(
     return status_for_tenant(tenant)
 
 
+async def delete_settings(
+    session: AsyncSession, principal: Principal
+) -> SSOStatus:
+    tenant = principal.tenant
+    before = {
+        "workos_organization_id": tenant.workos_organization_id,
+        "workos_sso_connection_id": tenant.workos_sso_connection_id,
+    }
+    tenant.workos_organization_id = None
+    tenant.workos_sso_connection_id = None
+    await audit_service.record(
+        session,
+        tenant_id=tenant.id,
+        action="tenant.sso_disabled",
+        actor_id=principal.user_id,
+        entity_type="tenant",
+        entity_id=tenant.id,
+        before_data=before,
+        after_data={"reason": "disabled via DELETE"},
+    )
+    await session.commit()
+    await session.refresh(tenant)
+    return status_for_tenant(tenant)
+
+
 async def disable_sso(
     session: AsyncSession, principal: Principal, *, reason: str | None = None
 ) -> SSOStatus:

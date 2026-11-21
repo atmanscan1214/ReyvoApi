@@ -1,0 +1,512 @@
+[
+  {
+    "name": "Register User",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/auth/register",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "auth", "register"]
+      },
+      "body": {
+        "mode": "raw",
+        "raw": "{\"email\":\"user@example.com\",\"password\":\"correct-horse-battery-staple\",\"full_name\":\"Avery Owner\",\"agency_name\":\"Acme Staffing\"}"
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 201\", function () { pm.response.to.statusCode(201); });"
+      }
+    ]
+  },
+  {
+    "name": "Auth Login - Get Token",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/auth/login",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "auth", "login"]
+      },
+      "body": {
+        "mode": "raw",
+        "raw": "{\"email\":\"user@example.com\",\"password\":\"correct-horse-battery-staple\"}"
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.json = pm.response.json();"
+      }
+    ]
+  },
+  {
+    "name": "Create Contact",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/contacts",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "contacts"]
+      },
+      "body": {
+        "mode": "raw",
+        "raw": "{\"email\":\"lead@target.com\",\"first_name\":\"Lee\",\"last_name\":\"Lead\"}"
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 201\", function () { pm.response.to.statusCode(201); }); pm.contactId = pm.response.json().id;"
+      }
+    ]
+  },
+  {
+    "name": "Create Campaign (Draft)",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns"]
+      },
+      "body": {
+        "mode": "raw",
+        "raw": "{\"name\":\"Nursing leaders Q1\",\"audience_type\":\"contacts\",\"contact_ids\":[\"{{contactId}}\"],\"steps\":[{\"step_order\":1,\"delay_business_days\":0,\"subject_template\":\"Quick question for {{first_name}}\",\"body_html_template\":\"<p>Hi {{first_name}}, can we talk about {{company}}?</p>\"}]}"
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 201\", function () { pm.response.to.statusCode(201); }); pm.campaignId = pm.response.json().id;"
+      }
+    ]
+  },
+  {
+    "name": "Submit Campaign for Approval",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns/{{campaignId}}/submit",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns", "{{campaignId}}", "submit"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.approvalStatus = pm.response.json().approval_status;"
+      }
+    ]
+  },
+  {
+    "name": "Approve Campaign",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns/{{campaignId}}/approve",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns", "{{campaignId}}", "approve"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.approvalStatus = pm.response.json().approval_status; pm.campaignStatus = pm.response.json().status;"
+      }
+    ]
+  },
+  {
+    "name": "Launch Campaign",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns/{{campaignId}}/launch",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns", "{{campaignId}}", "launch"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.campaignStatus = pm.response.json().status;"
+      }
+    ]
+  },
+  {
+    "name": "Preview Campaign Step",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns/{{campaignId}}/preview",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns", "{{campaignId}}", "preview"]
+      },
+      "body": {
+        "mode": "raw",
+        "raw": "{\"contact_id\":\"{{contactId}}\",\"step_order\":1}"
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.subject = pm.response.json().subject;"
+      }
+    ]
+  },
+  {
+    "name": "Check Campaign Preflight",
+    "request": {
+      "method": "GET",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns/{{campaignId}}/preflight",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns", "{{campaignId}}", "preflight"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.ok = pm.response.json().ok; pm.errors = pm.response.json().errors;"
+      }
+    ]
+  },
+  {
+    "name": "Pause Campaign",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns/{{campaignId}}/pause",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns", "{{campaignId}}", "pause"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.campaignStatus = pm.response.json().status;"
+      }
+    ]
+  },
+  {
+    "name": "Resume Campaign (Approved Only)",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns/{{campaignId}}/resume",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns", "{{campaignId}}", "resume"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.campaignStatus = pm.response.json().status;"
+      }
+    ]
+  },
+  {
+    "name": "Step Approve - First of Two Steps",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns/{{campaignId}}/steps/1/approve",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns", "{{campaignId}}", "steps", "1", "approve"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.approvalStatus = pm.response.json().approval_status;"
+      }
+    ]
+  },
+  {
+    "name": "Step Reject - First Step",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "Authorization",
+          "value": "Bearer {{auth_access_token}}"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/campaigns/{{campaignId}}/steps/1/reject",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "campaigns", "{{campaignId}}", "steps", "1", "reject"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.approvalStatus = pm.response.json().approval_status; pm.campaignStatus = pm.response.json().status;"
+      }
+    ]
+  },
+  {
+    "name": "Hard Bounce Webhook",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "X-Reyvo-Webhook-Token",
+          "value": "{{webhookSecret}}"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/webhooks/email",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "webhooks", "email"]
+      },
+      "body": {
+        "mode": "raw",
+        "raw": "{\"event\":\"hard_bounce\",\"email\":\"bounce@target.com\",\"message-id\":\"<bounce-1@reyvo.test>\",\"reason\":\"550 5.1.1 no such user\"}"
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.action = pm.response.json().action; pm.matched = pm.response.json().matched;"
+      }
+    ]
+  },
+  {
+    "name": "Soft Bounce Webhook",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "X-Reyvo-Webhook-Token",
+          "value": "{{webhookSecret}}"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/webhooks/email",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "webhooks", "email"]
+      },
+      "body": {
+        "mode": "raw",
+        "raw": "{\"event\":\"soft_bounce\",\"email\":\"bounce@target.com\",\"message-id\":\"<bounce-1@reyvo.test>\"}"
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.action = pm.response.json().action;"
+      }
+    ]
+  },
+  {
+    "name": "Complaint Webhook",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "X-Reyvo-Webhook-Token",
+          "value": "{{webhookSecret}}"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/webhooks/email",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "webhooks", "email"]
+      },
+      "body": {
+        "mode": "raw",
+        "raw": "{\"event\":\"spam\",\"email\":\"bounce@target.com\",\"message-id\":\"<bounce-1@reyvo.test>\"}"
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.action = pm.response.json().action;"
+      }
+    ]
+  },
+  {
+    "name": "Unsubscribe Webhook",
+    "request": {
+      "method": "POST",
+      "header": [
+        {
+          "key": "X-Reyvo-Webhook-Token",
+          "value": "{{webhookSecret}}"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ],
+      "url": {
+        "raw": "http://localhost:8000/api/v1/webhooks/email",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["api", "v1", "webhooks", "email"]
+      },
+      "body": {
+        "mode": "raw",
+        "raw": "{\"event\":\"unsubscribed\",\"email\":\"bounce@target.com\",\"message-id\":\"<bounce-1@reyvo.test>\"}"
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.action = pm.response.json().action;"
+      }
+    ]
+  },
+  {
+    "name": "Health Check",
+    "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+        "raw": "http://localhost:8000/health/ready",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["health", "ready"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status code is 200\", function () { pm.response.to.statusCode(200); }); pm.status = pm.response.json().status; pm.redis = pm.response.json().redis;"
+      }
+    ]
+  },
+  {
+    "name": "Readiness Check",
+    "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+        "raw": "http://localhost:8000/health/ready",
+        "host": ["localhost"],
+        "port": "8000",
+        "path": ["health", "ready"]
+      }
+    },
+    "event": [
+      {
+        "listen": "test",
+        "code": "pm.test(\"Status is ready\", function () { pm.expect(pm.response.json().status).to.eql('ready'); });"
+      }
+    ]
+  }
+]

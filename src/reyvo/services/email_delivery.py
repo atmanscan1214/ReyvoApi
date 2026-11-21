@@ -40,7 +40,9 @@ async def access_token_for(session: AsyncSession, account: EmailAccount) -> str:
 
     if not account.refresh_token_enc:
         raise EmailProviderError(
-            "The sending inbox has no usable token. Reconnect it before sending."
+            "The sending inbox has no usable token. Reconnect it before sending.",
+            retryable=False,
+            code="account_reconnect_required",
         )
 
     tokens = await adapter.refresh_access_token(

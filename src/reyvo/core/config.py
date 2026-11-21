@@ -3,12 +3,14 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import computed_field, field_validator
+from pydantic import computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     """Runtime configuration loaded from environment variables and .env."""
+
+    _LOCAL_DEV_SECRET_KEY = "local-development-secret-change-me-please"
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -80,8 +82,16 @@ class Settings(BaseSettings):
     smtp_use_ssl: bool = False
     smtp_timeout_seconds: int = 30
     smtp_test_recipient: str | None = None
+    # Shared secret for relay bounce/complaint webhooks. When unset the
+    # /webhooks/email endpoint returns 503 instead of accepting unverified posts.
+    email_webhook_secret: str | None = None
     # Platform-wide kill switch. Keep false until delivery has been tested.
     outbound_sending_enabled: bool = False
+    # Retry transient provider failures with exponential backoff before the
+    # enrollment is stopped. Permanent failures (bad credentials, rejected
+    # recipient) stop immediately.
+    send_max_attempts: int = 3
+    send_retry_backoff_seconds: int = 300
 
     # Knowledge base
     design_doc_path: str = "Reyvo_Detailed_Design_Document_v1.0.docx"
@@ -130,6 +140,31 @@ class Settings(BaseSettings):
         return bool(
             self.smtp_host and (self.smtp_from_email or self.smtp_username)
         )
+
+    @model_validator(mode="after")
+    def validate_runtime_guardrails(self):
+        if self.environment != "production":
+            return self
+
+        if self.secret_key == self._LOCAL_DEV_SECRET_KEY or len(self.secret_key) < 32:
+            raise ValueError("SECRET_KEY must be set to a strong random value in production.")
+        if not self.token_encryption_key:
+            raise ValueError("TOKEN_ENCRYPTION_KEY must be set in production.")
+        if self.database_url.startswith("sqlite"):
+            raise ValueError("DATABASE_URL must not use SQLite in production.")
+        if self.auto_create_tables:
+            raise ValueError("AUTO_CREATE_TABLES must be disabled in production.")
+        if not self.email_webhook_secret:
+            raise ValueError("EMAIL_WEBHOOK_SECRET must be set in production.")
+        if not self.cors_origin_list or any(
+            origin.strip().lower() in {"*", "http://localhost:3000", "http://localhost:5173"}
+            for origin in self.cors_origin_list
+        ):
+            raise ValueError(
+                "CORS_ORIGINS must be restricted to production origins "
+                "and cannot use localhost or wildcard values in production."
+            )
+        return self
 
     @field_validator("secret_key")
     @classmethod

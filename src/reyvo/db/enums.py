@@ -16,6 +16,7 @@ class MembershipStatus(StrEnum):
     ACTIVE = "active"
     INVITED = "invited"
     SUSPENDED = "suspended"
+    REMOVED = "removed"
 
 
 class MemberRole(StrEnum):
@@ -26,6 +27,7 @@ class MemberRole(StrEnum):
 
 class UserStatus(StrEnum):
     ACTIVE = "active"
+    VERIFIED = "verified"
     DISABLED = "disabled"
 
 
@@ -148,3 +150,15 @@ class SubscriptionStatus(StrEnum):
     CANCELED = "canceled"
     UNPAID = "unpaid"
     INCOMPLETE = "incomplete"
+
+
+class NotificationType(StrEnum):
+    POSITIVE_REPLY = "positive_reply"
+    NEW_REPLY = "new_reply"
+    BOUNCE_SPIKE = "bounce_spike"
+    INBOX_AUTH_FAILURE = "inbox_auth_failure"
+    QUOTA_WARNING = "quota_warning"
+    CAMPAIGN_COMPLETED = "campaign_completed"
+    IMPORT_COMPLETED = "import_completed"
+    BILLING_ISSUE = "billing_issue"
+    DIGEST = "digest"

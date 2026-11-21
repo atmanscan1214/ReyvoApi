@@ -18,6 +18,7 @@
 | 0.1 | 9 Nov 2026 | Product & Engineering | Initial analysis and structure |
 | 1.0 | 9 Nov 2026 | Product & Engineering | Complete draft for review |
 | 1.1 | 13 Nov 2026 | Product & Engineering | Record reference implementation stack (Semantic Kernel, Brevo, WorkOS) — see §7.4.1 |
+| 1.2 | 16 Nov 2026 | Product & Engineering | Implementation alignment: SMTP relay transport, optional Redis, sender retry/backoff, bounce/complaint webhooks, campaign approval guards, access-log filtering — see §7.4.2 |
 
 ---
 
@@ -83,7 +84,8 @@ The MVP is an end-to-end vertical slice, not a collection of disconnected featur
 > **Reference stack (13 Nov 2026).** The implementation uses **Semantic Kernel** for AI email
 > templates, **Brevo** as the email server (platform notifications and a campaign-send/ESP path),
 > and **WorkOS** as the identity provider. See
-> [section 7.4.1](#741-reference-stack-for-implementation). The Brevo ESP path is an addition to,
+> [section 7.4.1](#741-reference-stack-for-implementation) and the implementation deltas in
+> [section 7.4.2](#742-implementation-deltas-revision-12). The Brevo ESP path is an addition to,
 > not a replacement for, the D-03 MVP sending model.
 
 ### 1.3 What "1,000 emails per day" means
@@ -417,7 +419,7 @@ A merge operation moves contacts, campaigns, opportunities, tasks, and activitie
 | Google Workspace / Gmail | OAuth 2.0 + Gmail API | `openid`, `email`, `profile`, `gmail.send`, `gmail.readonly` | `gmail.readonly` enables history, message fetch, and watch; restrict access to the minimum required |
 | Microsoft 365 / Outlook | OAuth 2.0 + Microsoft Graph | `openid`, `offline_access`, `email`, `profile`, `User.Read`, `Mail.Send`, `Mail.Read` | Tenant admin consent may be required; publisher verification recommended |
 
-No mailbox password, app password, or SMTP credential is collected in MVP. Generic IMAP/SMTP is a Phase 2 option for providers without a suitable API, behind explicit risk acceptance.
+No customer mailbox password, app password, or SMTP credential is collected in MVP; customers connect Gmail or Microsoft 365 with OAuth. The `smtp` provider is a **deployment-level transport** instead: the operator supplies relay credentials through `SMTP_*` settings, so the platform can send campaign and test email without a per-tenant OAuth application. Those credentials are never exposed to tenants.
 
 #### 5.3.2 Connection flow
 
@@ -713,9 +715,9 @@ The due query is indexed on `(status, next_send_at)` and limited to a batch size
 | Campaign daily cap | Optional | Lower of campaign and inbox caps wins |
 | Global concurrency | Configurable per worker pool | Protects provider quotas and database |
 | Warm-up ramp | +10–20/day per week, pause on bounce spike | Requires healthy signals |
-| Retry attempts | 5 | Exponential backoff with jitter |
+| Retry attempts | 3 (`SEND_MAX_ATTEMPTS`) | Exponential backoff from `SEND_RETRY_BACKOFF_SECONDS` (300s), capped at 2h |
 
-A Redis token bucket per inbox enforces hourly and daily limits. Daily counters reset at the inbox's local midnight. Reservations are released on failure. A database-level counter is periodically reconciled with Redis to prevent drift after a restart.
+Per-inbox hourly and daily caps are counted from persisted `messages` rows, so Postgres is the system of record and counters survive restarts without reconciliation. Redis is optional: when `REDIS_URL` is set it backs shared API rate limits and the Arq job queue; without it the limiter falls back to an in-process window and scheduled jobs are disabled. Sending itself does not depend on Redis, so a Redis outage cannot stop a send pass.
 
 #### 5.6.5 1,000/day capacity model
 
@@ -1258,13 +1260,65 @@ architecture and are not rewritten by this note.
 | Concern | Reference tool | Notes |
 |---|---|---|
 | AI email templates and drafting | **Semantic Kernel** | Prompt-function orchestration for per-recipient email drafts and grounded knowledge-base chat, behind a provider-agnostic adapter. Implemented in the current Python/FastAPI codebase (`reyvo/integrations/ai/`). |
-| Email server | **Brevo** | Platform/transactional email (verification, invites, billing) and a campaign-send (ESP) path alongside the customer-owned Gmail/Graph adapters. Planned; not yet implemented. Campaign sending must reconcile with D-03. |
+| Email server | **Brevo** | Deployment-level authenticated SMTP relay (provider `smtp`) for campaign sends and test sends, implemented in `reyvo/integrations/email/smtp.py` with `SMTP_*` settings. Customer mailboxes remain Gmail/Graph OAuth. Brevo's HTTP API is optional and not used for sending. |
 | Identity provider | **WorkOS** | Enterprise SSO alongside local email/password login. Implemented in the current codebase (`reyvo/integrations/identity/workos_sso.py`). |
+
+### 7.4.2 Implementation deltas (revision 1.2)
+
+The delivered codebase extends the proposed design in the following ways. These deltas describe
+shipped behaviour; where they differ from the sections above, the deltas take precedence.
+
+**SMTP relay transport.** Email sending supports three providers: Gmail (OAuth), Microsoft Graph
+(OAuth), and `smtp`. The `smtp` provider is configured once per deployment through `SMTP_HOST`,
+`SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`,
+`SMTP_STARTTLS`, and `SMTP_USE_SSL`. Port 587 uses STARTTLS; implicit TLS uses port 465 with
+`SMTP_USE_SSL=true`. `POST /api/v1/email-accounts/smtp` registers the configured sender as a
+connected inbox, and `POST /api/v1/email-accounts/{id}/test` performs a real test send.
+The relay sender address must be verified with the provider before enabling sending.
+
+**Global send kill switch.** `OUTBOUND_SENDING_ENABLED` defaults to `false`. While off, the sender
+worker logs why it skipped and returns without contacting any provider. It is enabled only after
+delivery has been verified in the target environment.
+
+**Redis and the job queue are optional.** Rate limiting uses Redis when `REDIS_URL` is set and
+falls back to an in-process sliding window otherwise. Background jobs (chat retention, knowledge
+reindex, scheduled sender pass) require Redis; without it the Arq worker exits with an explanatory
+message. The sender also runs standalone as `python -m reyvo.workers.sender`, so campaign sending
+does not depend on the queue. Readiness reports `redis: ok|disabled|unavailable`.
+
+**Sender retries.** Each step allows `SEND_MAX_ATTEMPTS` attempts (default 3). Transient failures
+(SMTP 4xx, connection errors, HTTP 429/5xx) are retried with exponential backoff starting at
+`SEND_RETRY_BACKOFF_SECONDS` (default 300s, capped at 2h). Permanent failures (SMTP 5xx and
+authentication errors, rejected recipients, missing OAuth tokens) stop the enrollment immediately
+and record `error_code`/`error_detail` on the message. The failed message row is reused across
+attempts, so `attempts` counts the whole step.
+
+**Bounce and complaint webhooks.** The relay posts bounce, complaint and unsubscribe reports to
+`POST /api/v1/webhooks/email` with the shared `EMAIL_WEBHOOK_SECRET` in
+`X-Reyvo-Webhook-Token`. Reports are matched to the outbound message through its stored RFC
+Message-ID, so a hard bounce marks the message bounced, stops the enrollment, suppresses the
+address and marks the contact bounced. Soft bounces are logged and left to the retry policy;
+complaints and provider-reported unsubscribes suppress with their own reason. Duplicate deliveries
+are de-duplicated in `webhook_events`, and reports that match no stored message are logged without
+changing any workspace.
+
+**Campaign approval guards.** Editing steps, the sending window, the timezone or the selected
+inboxes returns an approved campaign to pending approval. Launch and resume require the campaign and
+every step to be approved; the sender independently refuses to send for an unapproved campaign or
+step. Steps can be approved or rejected individually
+(`POST /api/v1/campaigns/{id}/steps/{order}/approve|reject`); the campaign approval follows the step
+decisions, and a rejected step sends the campaign back to draft for resubmission, which resets prior
+step rejections to pending. Paused campaigns keep their paused status when re-approved, so a reviewer
+can unblock a resume without restarting the campaign.
+
+**Access-log filtering.** Requests under `/v1/*` (for example `GET /v1/models` from an
+OpenAI-compatible client pointed at this server) still return 404 but are omitted from the uvicorn
+access log. Traffic under `/api/v1` is always logged.
 
 ### 7.5 Deployment topology
 
 - **Environments:** local, preview (per PR), staging, production.
-- **Networking:** private subnets for database/Redis; workers in private subnets; web behind CDN/WAF; no public database.
+- **Networking:** private subnets for the database and, when enabled, Redis; workers in private subnets; web behind CDN/WAF; no public database.
 - **Secrets:** AWS Secrets Manager or equivalent; injected at runtime; never in images.
 - **Migrations:** forward-only, reviewed, run as a pre-deploy job with a lock; rollback by restore or compensating migration.
 - **Feature flags:** database-backed flags per tenant and globally; used for AI, discovery, white-label, beta features.
@@ -1389,7 +1443,7 @@ sequenceDiagram
 
 | Stage | Tenants | Changes |
 |---|---|---|
-| MVP | 1–100 | Single web service, 2–4 workers, one Postgres, one Redis |
+| MVP | 1–100 | Single web service, 2–4 workers, one Postgres, optional Redis |
 | Growth | 100–1,000 | Read replica for reporting; separate send/import/reply queues; worker autoscaling; partition `email_events` by month |
 | Scale | 1,000+ | Dedicated reporting warehouse, sharded queues, per-provider worker pools, multi-region DR, possibly an ESP for high-volume tenants |
 
@@ -1399,7 +1453,7 @@ The design avoids premature microservices. The send worker is the first candidat
 
 | Failure | Behaviour |
 |---|---|
-| Redis unavailable | Sending pauses; scheduler retries; UI shows degraded; no data loss because Postgres is the system of record |
+| Redis unavailable | Sending continues (the sender loop does not depend on Redis); shared rate limits fall back in-process; scheduled jobs pause; UI shows degraded; no data loss because Postgres is the system of record |
 | Postgres unavailable | API returns 503; workers retry with backoff; alerts fire |
 | Provider outage | Inbox marked degraded; jobs retried; campaigns pause after threshold |
 | AI provider outage | Drafting unavailable; manual writing still works; classification falls back to rules |
