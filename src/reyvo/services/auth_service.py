@@ -31,7 +31,7 @@ from reyvo.db.enums import (
     UserStatus,
 )
 from reyvo.db.models import AuthSession, Membership, Subscription, Tenant, User
-from reyvo.schemas.auth import LoginRequest, RegisterRequest, TokenPair
+from reyvo.schemas.auth import LoginRequest, RegisterRequest, TenantSummary, TokenPair
 from reyvo.services import audit_service
 
 
@@ -95,11 +95,11 @@ async def build_token_pair(
         access_token=access_token,
         refresh_token=refresh_token,
         expires_in=settings.access_token_expire_minutes * 60,
-        tenant={
-            "id": principal.tenant.id,
-            "name": principal.tenant.name,
-            "slug": principal.tenant.slug,
-        },
+        tenant=TenantSummary(
+            id=principal.tenant.id,
+            name=principal.tenant.name,
+            slug=principal.tenant.slug,
+        ),
     )
 
 
