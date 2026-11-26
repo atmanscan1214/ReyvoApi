@@ -42,8 +42,6 @@ async def list_replies(
     )
 
 
-
-
 @router.get("/{reply_id}", response_model=ReplyRead)
 async def get_reply(
     reply_id: uuid.UUID,
@@ -52,6 +50,8 @@ async def get_reply(
 ) -> ReplyRead:
     reply = await reply_service.get_reply_or_404(session, principal.tenant_id, reply_id)
     return ReplyRead.model_validate(reply)
+
+
 @router.patch("/{reply_id}", response_model=ReplyRead)
 async def update_reply(
     reply_id: uuid.UUID,

@@ -5,6 +5,7 @@ import uuid
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from reyvo.core.csv_utils import write_csv
 from reyvo.core.exceptions import NotFoundError
 from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
@@ -208,3 +209,43 @@ async def find_or_create_company(
         CompanyCreate(name=name or normalized_domain or "Unknown company", domain=domain),
         commit=False,
     )
+
+
+async def export_companies_csv(session: AsyncSession, tenant_id: uuid.UUID) -> str:
+    """Every company in the workspace as CSV, in created order."""
+    companies = (
+        await session.scalars(
+            select(Company).where(Company.tenant_id == tenant_id).order_by(Company.created_at)
+        )
+    ).all()
+
+    fieldnames = [
+        "name",
+        "domain",
+        "industry",
+        "location",
+        "employees",
+        "status",
+        "website",
+        "linkedin_url",
+        "source",
+        "created_at",
+    ]
+    rows = (
+        {
+            "name": company.name,
+            "domain": company.domain,
+            "industry": company.industry,
+            "location": ", ".join(
+                part for part in (company.city, company.state, company.country) if part
+            ),
+            "employees": company.employee_count,
+            "status": company.status,
+            "website": company.website,
+            "linkedin_url": company.linkedin_url,
+            "source": company.source,
+            "created_at": company.created_at.isoformat(),
+        }
+        for company in companies
+    )
+    return write_csv(fieldnames, rows)

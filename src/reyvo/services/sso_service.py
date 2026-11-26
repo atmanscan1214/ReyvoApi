@@ -288,7 +288,7 @@ async def complete_login(
         session.add(user)
         await session.flush()
     else:
-        if user.status != UserStatus.ACTIVE:
+        if user.status == UserStatus.DISABLED:
             raise ForbiddenError("This user account is disabled.")
         if user.workos_user_id is None:
             user.workos_user_id = profile.id

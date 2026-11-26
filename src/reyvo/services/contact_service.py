@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from reyvo.core.csv_utils import write_csv
 from reyvo.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
@@ -480,27 +481,25 @@ async def export_contacts_csv(session: AsyncSession, tenant_id: uuid.UUID) -> st
         .order_by(Contact.created_at)
     )
     rows = (await session.execute(stmt)).all()
-    output = io.StringIO()
-    writer = csv.DictWriter(output, fieldnames=[*_CONTACT_CSV_COLUMNS, "status", "created_at"])
-    writer.writeheader()
-    for contact, company_name in rows:
-        writer.writerow(
-            {
-                "email": contact.email_normalized,
-                "first_name": contact.first_name or "",
-                "last_name": contact.last_name or "",
-                "full_name": contact.full_name,
-                "title": contact.title or "",
-                "company": company_name or "",
-                "company_domain": "",
-                "phone": contact.phone or "",
-                "linkedin_url": contact.linkedin_url or "",
-                "source": contact.source or "",
-                "status": contact.status.value,
-                "created_at": contact.created_at.isoformat(),
-            }
-        )
-    return output.getvalue()
+    fieldnames = [*_CONTACT_CSV_COLUMNS, "status", "created_at"]
+    records = (
+        {
+            "email": contact.email_normalized,
+            "first_name": contact.first_name,
+            "last_name": contact.last_name,
+            "full_name": contact.full_name,
+            "title": contact.title,
+            "company": company_name,
+            "company_domain": "",
+            "phone": contact.phone,
+            "linkedin_url": contact.linkedin_url,
+            "source": contact.source,
+            "status": contact.status.value,
+            "created_at": contact.created_at.isoformat(),
+        }
+        for contact, company_name in rows
+    )
+    return write_csv(fieldnames, records)
 
 
 # ---------------------------------------------------------------------------

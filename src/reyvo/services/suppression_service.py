@@ -5,6 +5,7 @@ import uuid
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from reyvo.core.csv_utils import write_csv
 from reyvo.core.exceptions import ConflictError, NotFoundError, UnauthorizedError
 from reyvo.core.pagination import Pagination
 from reyvo.core.security import verify_unsubscribe_token
@@ -203,3 +204,32 @@ async def unsubscribe(
         message="You have been unsubscribed and will not receive further emails.",
         already_suppressed=already,
     )
+
+
+async def export_suppressions_csv(session: AsyncSession, tenant_id: uuid.UUID) -> str:
+    """Workspace suppressions as CSV.
+
+    Platform-wide suppressions (``tenant_id IS NULL``) apply to every workspace,
+    so they are included as well and tagged with their scope.
+    """
+    suppressions = (
+        await session.scalars(
+            select(Suppression)
+            .where(_tenant_condition(tenant_id))
+            .order_by(Suppression.created_at)
+        )
+    ).all()
+
+    fieldnames = ["email", "reason", "scope", "source", "note", "created_at"]
+    rows = (
+        {
+            "email": suppression.email_normalized,
+            "reason": suppression.reason.value,
+            "scope": "workspace" if suppression.tenant_id else "platform",
+            "source": suppression.source,
+            "note": suppression.note,
+            "created_at": suppression.created_at.isoformat(),
+        }
+        for suppression in suppressions
+    )
+    return write_csv(fieldnames, rows)

@@ -428,7 +428,7 @@ async def accept_invitation(
         await session.flush()
         account_exists = False
     else:
-        if user.status != UserStatus.ACTIVE:
+        if user.status == UserStatus.DISABLED:
             raise ForbiddenError("This user account is disabled.")
         if not verify_password(payload.password, user.password_hash):
             raise UnauthorizedError("Enter the current password for this Reyvo account.")

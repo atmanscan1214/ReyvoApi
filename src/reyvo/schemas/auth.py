@@ -41,6 +41,8 @@ class UserRead(ORMModel):
     is_platform_admin: bool
     status: str
     email_verified_at: datetime | None = None
+    pending_email: EmailStr | None = None
+    pending_email_expires_at: datetime | None = None
     created_at: datetime
 
 
@@ -62,9 +64,31 @@ class VerifyRequest(BaseModel):
     token: str = Field(min_length=1, max_length=255)
 
 
-class ResetPasswordRequest(BaseModel):
-    user_id: uuid.UUID = Field(min_length=1, max_length=36)
+class EmailChangeRequest(BaseModel):
+    email: EmailStr
+    current_password: str = Field(min_length=1, max_length=256)
+
+
+class EmailChangeConfirmRequest(BaseModel):
     token: str = Field(min_length=1, max_length=255)
+
+
+class EmailChangeRead(BaseModel):
+    pending_email: EmailStr
+    expires_at: datetime
+
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordForgotRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=12, max_length=256)
 
 
 class ProfileUpdate(BaseModel):

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from reyvo.core.config import get_settings
+from reyvo.core.csv_utils import write_csv
 from reyvo.core.exceptions import (
     BadRequestError,
     ConflictError,
@@ -886,3 +887,41 @@ async def list_enrollments(
         .offset(pagination.offset)
     )
     return list((await session.scalars(stmt)).all()), total
+
+
+async def export_campaigns_csv(session: AsyncSession, tenant_id: uuid.UUID) -> str:
+    """Every campaign in the workspace as CSV, in created order."""
+    campaigns = (
+        await session.scalars(
+            select(Campaign).where(Campaign.tenant_id == tenant_id).order_by(Campaign.created_at)
+        )
+    ).all()
+
+    fieldnames = [
+        "name",
+        "status",
+        "approval_status",
+        "audience_type",
+        "audience_size",
+        "daily_cap",
+        "timezone",
+        "launched_at",
+        "completed_at",
+        "created_at",
+    ]
+    rows = (
+        {
+            "name": campaign.name,
+            "status": campaign.status.value,
+            "approval_status": campaign.approval_status.value,
+            "audience_type": campaign.audience_type,
+            "audience_size": len(campaign.audience_snapshot or []),
+            "daily_cap": campaign.daily_cap,
+            "timezone": campaign.timezone,
+            "launched_at": campaign.launched_at.isoformat() if campaign.launched_at else "",
+            "completed_at": campaign.completed_at.isoformat() if campaign.completed_at else "",
+            "created_at": campaign.created_at.isoformat(),
+        }
+        for campaign in campaigns
+    )
+    return write_csv(fieldnames, rows)

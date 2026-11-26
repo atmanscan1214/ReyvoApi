@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import csv
-import io
-import json
 import uuid
 from datetime import datetime
 
@@ -189,51 +186,11 @@ async def export_audit_logs(
         since=since,
         until=until,
     )
-    output = io.StringIO(newline="")
-    writer = csv.writer(output)
-    writer.writerow(
-        [
-            "created_at",
-            "actor_type",
-            "actor_id",
-            "action",
-            "entity_type",
-            "entity_id",
-            "ip_address",
-            "user_agent",
-            "request_id",
-            "before_data",
-            "after_data",
-        ]
-    )
-    for entry in entries:
-        values = [
-            entry.created_at.isoformat(),
-            entry.actor_type,
-            entry.actor_id,
-            entry.action,
-            entry.entity_type,
-            entry.entity_id,
-            entry.ip_address,
-            entry.user_agent,
-            entry.request_id,
-            json.dumps(entry.before_data, sort_keys=True) if entry.before_data else "",
-            json.dumps(entry.after_data, sort_keys=True) if entry.after_data else "",
-        ]
-        writer.writerow([_safe_csv_value(value) for value in values])
-
     return Response(
-        content=f"\ufeff{output.getvalue()}",
+        content=f"\ufeff{tenant_service.audit_logs_csv(entries)}",
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="tenant-audit.csv"'},
     )
-
-
-def _safe_csv_value(value: object) -> str:
-    text = "" if value is None else str(value)
-    if text.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
-        return f"'{text}"
-    return text
 
 
 @router.get("/current/sso", response_model=SSOStatus)

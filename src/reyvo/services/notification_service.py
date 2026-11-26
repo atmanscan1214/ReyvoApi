@@ -356,7 +356,7 @@ async def _recipients(
         .where(
             Membership.tenant_id == tenant_id,
             Membership.status == MembershipStatus.ACTIVE,
-            User.status == UserStatus.ACTIVE,
+            User.status.in_([UserStatus.ACTIVE, UserStatus.VERIFIED]),
         )
         .order_by(User.created_at)
     )

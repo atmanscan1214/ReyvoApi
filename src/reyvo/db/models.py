@@ -100,7 +100,24 @@ class User(Base):
     mfa_pending_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     mfa_last_counter: Mapped[int] = mapped_column(Integer, default=-1, nullable=False)
     verification_token: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    verification_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pending_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    email_change_token: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email_change_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    password_reset_token: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    password_reset_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    @property
+    def pending_email_expires_at(self) -> datetime | None:
+        """Expose the pending-email expiry under the name the API returns."""
+        return self.email_change_expires_at
 
 
 class Membership(Base):
@@ -639,6 +656,32 @@ class Plan(Base):
     stripe_price_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     limits: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class SupportAccessGrant(TenantMixin, Base):
+    """Time-boxed platform support access to a tenant workspace.
+
+    A grant is active while ``revoked_at`` is null and ``expires_at`` is in the
+    future. Tenants can read their own grants so support access is never silent.
+    """
+
+    __tablename__ = "support_access_grants"
+    __table_args__ = (
+        Index("ix_support_access_tenant_expiry", "tenant_id", "expires_at"),
+    )
+
+    granted_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    granted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class Subscription(Base):

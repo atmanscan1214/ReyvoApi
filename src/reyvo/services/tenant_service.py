@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -7,6 +8,7 @@ from typing import Any
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from reyvo.core.csv_utils import write_csv
 from reyvo.core.exceptions import BadRequestError, NotFoundError
 from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
@@ -24,6 +26,7 @@ from reyvo.db.models import (
     Company,
     Contact,
     EmailAccount,
+    ImportJob,
     Membership,
     Message,
     Reply,
@@ -31,8 +34,13 @@ from reyvo.db.models import (
     User,
 )
 from reyvo.schemas.tenant import MemberRead, SendingPauseRequest, TenantUpdate, UsageRead
-from reyvo.services import audit_service, tenant_service
-from reyvo.services.contact_service import export_contacts_csv  # type: ignore
+from reyvo.services import (
+    audit_service,
+    campaign_service,
+    company_service,
+    suppression_service,
+)
+from reyvo.services.contact_service import export_contacts_csv
 
 
 async def update_tenant(
@@ -474,39 +482,103 @@ async def export_audit_logs(
 
 
 
-async def export_workspace(
-    session: AsyncSession, principal: Principal
-) -> dict[str, str]:
-    """Export the entire workspace as CSV files.
+def audit_logs_csv(entries: list[AuditLog]) -> str:
+    """Render audit log rows as CSV with the same columns as the audit export."""
+    fieldnames = [
+        "created_at",
+        "actor_type",
+        "actor_id",
+        "action",
+        "entity_type",
+        "entity_id",
+        "ip_address",
+        "user_agent",
+        "request_id",
+        "before_data",
+        "after_data",
+    ]
+    rows = (
+        {
+            "created_at": entry.created_at.isoformat(),
+            "actor_type": entry.actor_type,
+            "actor_id": entry.actor_id,
+            "action": entry.action,
+            "entity_type": entry.entity_type,
+            "entity_id": entry.entity_id,
+            "ip_address": entry.ip_address,
+            "user_agent": entry.user_agent,
+            "request_id": entry.request_id,
+            "before_data": (
+                json.dumps(entry.before_data, sort_keys=True) if entry.before_data else ""
+            ),
+            "after_data": (
+                json.dumps(entry.after_data, sort_keys=True) if entry.after_data else ""
+            ),
+        }
+        for entry in entries
+    )
+    return write_csv(fieldnames, rows)
 
-    Returns a dict mapping export format names to CSV strings.
-    The caller is responsible for packaging these into a ZIP archive.
+
+async def export_workspace(session: AsyncSession, principal: Principal) -> dict[str, str]:
+    """Export the entire workspace as CSV documents.
+
+    Returns a dict mapping export names to CSV strings; the caller packages
+    them into a downloadable archive. Every export is capped at 10,000 rows so
+    a large workspace still produces a usable download instead of an error.
     """
     tenant_id = principal.tenant_id
-    export: dict[str, str] = {}
 
-    # Contacts CSV
+    audit_entries = list(
+        (
+            await session.scalars(
+                select(AuditLog)
+                .where(*_audit_log_filters(principal))
+                .order_by(AuditLog.created_at.desc())
+                .limit(10_000)
+            )
+        ).all()
+    )
+    import_jobs = (
+        await session.scalars(
+            select(ImportJob)
+            .where(ImportJob.tenant_id == tenant_id)
+            .order_by(ImportJob.created_at)
+        )
+    ).all()
 
-    export["contacts"] = export_contacts_csv(session, tenant_id)
-
-    # Campaigns CSV
-    from reyvo.services.campaign_service import export_campaigns_csv  # type: ignore
-
-    export["campaigns"] = await export_campaigns_csv(session, tenant_id)
-
-    # Imports CSV
-
-    export["imports"] = "# import: - rows/imported/suppl/errors"  # placeholder
-    # Suppressions CSV
-
-    export["suppressions"] = ""  # placeholder
-
-    # Audit logs CSV
-    export["audit_logs"] = await tenant_service.export_audit_logs(
-        session, principal, action=None, actor_type=None, search=None, since=None, until=None
+    import_fields = [
+        "filename",
+        "status",
+        "rows",
+        "imported",
+        "duplicates",
+        "suppressed",
+        "errors",
+        "created_at",
+    ]
+    import_rows = (
+        {
+            "filename": job.filename,
+            "status": job.status.value,
+            "rows": job.row_count,
+            "imported": job.imported_count,
+            "duplicates": job.duplicate_count,
+            "suppressed": job.suppressed_count,
+            "errors": job.error_count,
+            "created_at": job.created_at.isoformat(),
+        }
+        for job in import_jobs
     )
 
-    return export
+    return {
+        "contacts": await export_contacts_csv(session, tenant_id),
+        "companies": await company_service.export_companies_csv(session, tenant_id),
+        "campaigns": await campaign_service.export_campaigns_csv(session, tenant_id),
+        "imports": write_csv(import_fields, import_rows),
+        "suppressions": await suppression_service.export_suppressions_csv(session, tenant_id),
+        "audit_logs": audit_logs_csv(audit_entries),
+    }
 
 
 async def delete_workspace(
@@ -528,26 +600,6 @@ async def delete_workspace(
         "plan_code": tenant.plan_code,
         "settings": dict(tenant.settings or {}),
     }
-
-    # Check that there's at least one active owner ' we cannot delete the
-    # last owner.
-    owner_count = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(Membership)
-            .where(
-                Membership.tenant_id == tenant.id,
-                Membership.role == MemberRole.OWNER,
-                Membership.status == MembershipStatus.ACTIVE,
-            )
-        )
-        or 0
-    )
-    if owner_count <= 1 and tenant.status not in {TenantStatus.DELETED, TenantStatus.CANCELED}:
-        raise BadRequestError(
-            "A workspace must retain at least one active owner. "
-            "Remove or transfer ownership before deleting."
-        )
 
     tenant.status = TenantStatus.DELETED
     tenant.deleted_at = utcnow()

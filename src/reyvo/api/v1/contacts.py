@@ -5,10 +5,10 @@ import uuid
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from reyvo.api.deps import get_pagination, get_principal
+from reyvo.api.deps import get_pagination, get_principal, require_roles
 from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
-from reyvo.db.enums import ContactStatus, ImportStatus
+from reyvo.db.enums import ContactStatus, ImportStatus, MemberRole
 from reyvo.db.models import ImportJob
 from reyvo.db.session import get_db
 from reyvo.schemas.common import MessageResponse, Page
@@ -59,7 +59,7 @@ async def list_contacts(
 async def import_contacts(
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> ImportReport:
     content = await file.read()
     # Enqueue the import as a background job; fall back to synchronous processing
@@ -88,7 +88,7 @@ async def import_contacts(
 @router.get("/export")
 async def export_contacts(
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> Response:
     csv_text = await contact_service.export_contacts_csv(session, principal.tenant_id)
     return Response(
@@ -102,7 +102,7 @@ async def export_contacts(
 async def create_contact(
     payload: ContactCreate,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> ContactRead:
     contact = await contact_service.create_contact(session, principal, payload)
     return ContactRead.model_validate(contact)
@@ -123,7 +123,7 @@ async def update_contact(
     contact_id: uuid.UUID,
     payload: ContactUpdate,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> ContactRead:
     contact = await contact_service.update_contact(session, principal, contact_id, payload)
     return ContactRead.model_validate(contact)
@@ -133,7 +133,7 @@ async def update_contact(
 async def delete_contact(
     contact_id: uuid.UUID,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> Response:
     await contact_service.delete_contact(session, principal, contact_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -163,7 +163,7 @@ async def list_lists(
 async def create_list(
     payload: ContactListCreate,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> ContactListRead:
     contact_list = await contact_service.create_list(session, principal, payload)
     return ContactListRead.model_validate(contact_list)
@@ -192,7 +192,7 @@ async def add_list_contacts(
     list_id: uuid.UUID,
     payload: ContactListMembersAdd,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> MessageResponse:
     added = await contact_service.add_list_contacts(
         session, principal, list_id, payload.contact_ids
@@ -205,7 +205,7 @@ async def remove_list_contact(
     list_id: uuid.UUID,
     contact_id: uuid.UUID,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> Response:
     await contact_service.remove_list_contact(session, principal, list_id, contact_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -215,7 +215,7 @@ async def remove_list_contact(
 async def delete_list(
     list_id: uuid.UUID,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> Response:
     await contact_service.delete_list(session, principal, list_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

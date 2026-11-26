@@ -5,9 +5,10 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from reyvo.api.deps import get_pagination, get_principal
+from reyvo.api.deps import get_pagination, get_principal, require_roles
 from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
+from reyvo.db.enums import MemberRole
 from reyvo.db.session import get_db
 from reyvo.schemas.common import Page
 from reyvo.schemas.contact import CompanyCreate, CompanyRead, CompanyUpdate
@@ -39,7 +40,7 @@ async def list_companies(
 async def create_company(
     payload: CompanyCreate,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> CompanyRead:
     company = await company_service.create_company(session, principal, payload)
     return CompanyRead.model_validate(company)
@@ -60,7 +61,7 @@ async def update_company(
     company_id: uuid.UUID,
     payload: CompanyUpdate,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> CompanyRead:
     company = await company_service.update_company(session, principal, company_id, payload)
     return CompanyRead.model_validate(company)
@@ -70,7 +71,7 @@ async def update_company(
 async def delete_company(
     company_id: uuid.UUID,
     session: AsyncSession = Depends(get_db),
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_roles(MemberRole.OWNER, MemberRole.ADMIN)),
 ) -> Response:
     await company_service.delete_company(session, principal, company_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
