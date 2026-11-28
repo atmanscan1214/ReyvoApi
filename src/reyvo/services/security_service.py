@@ -367,7 +367,10 @@ async def verify_login_challenge(
     tenant = await session.get(Tenant, challenge.tenant_id)
     if tenant is None:
         raise UnauthorizedError("The workspace is no longer available.")
-    auth_service._ensure_tenant_usable(tenant)
+    # Platform admins can complete MFA on suspended tenants to investigate/reactivate.
+    # Regular members are blocked by _ensure_tenant_usable. This asymmetry is intentional.
+    if not user.is_platform_admin:
+        auth_service._ensure_tenant_usable(tenant)
     auth_service._ensure_user_active(user)
     counter = _totp_counter(secret, code, last_counter=user.mfa_last_counter)
     if counter is None:

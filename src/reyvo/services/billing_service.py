@@ -322,6 +322,7 @@ async def handle_webhook_event(session: AsyncSession, event: dict[str, Any]) -> 
         if tenant is not None:
             tenant.plan_code = subscription.plan_code
             tenant.status = TenantStatus.ACTIVE
+            tenant.clear_canceled_fields()
         await session.commit()
         return
 
@@ -410,6 +411,9 @@ async def handle_webhook_event(session: AsyncSession, event: dict[str, Any]) -> 
             tenant.status = TenantStatus.PAST_DUE
         elif subscription.status == SubscriptionStatus.CANCELED:
             tenant.status = TenantStatus.CANCELED
+            if tenant.canceled_at is None:
+                tenant.canceled_at = utcnow()
+                tenant.cancellation_reason = f"Subscription {subscription.status.value} via Stripe"
         elif subscription.status == SubscriptionStatus.UNPAID:
             tenant.status = TenantStatus.PAST_DUE
         elif subscription.status in {
@@ -421,6 +425,8 @@ async def handle_webhook_event(session: AsyncSession, event: dict[str, Any]) -> 
                 if subscription.status == SubscriptionStatus.TRIALING
                 else TenantStatus.ACTIVE
             )
+            if tenant.status == TenantStatus.ACTIVE:
+                tenant.clear_canceled_fields()
         tenant.plan_code = subscription.plan_code
     if billing_issue is not None:
         await notification_service.notify(

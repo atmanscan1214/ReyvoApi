@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from reyvo.core.utils import utcnow
 from reyvo.db.base import Base, TenantMixin
 from reyvo.db.enums import (
     ApprovalStatus,
@@ -66,11 +67,39 @@ class Tenant(Base):
     sending_paused_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    suspension_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    suspension_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancellation_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    canceled_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     plan_code: Mapped[str] = mapped_column(String(40), default="trial", nullable=False)
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
     physical_address: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+    def clear_canceled_fields(self) -> None:
+        """Clear canceled audit fields when tenant is reactivated."""
+        self.canceled_at = None
+        self.cancellation_reason = None
+        self.canceled_by = None
+
+    def clear_suspended_fields(self) -> None:
+        """Clear suspended audit fields when tenant is reactivated."""
+        self.suspended_at = None
+        self.suspension_reason = None
+        self.suspension_by = None
+
+    @property
+    def is_active_for_sending(self) -> bool:
+        """Check if tenant can send emails (used by sender worker)."""
+        return self.status in {TenantStatus.TRIAL, TenantStatus.ACTIVE}
 
 
 class User(Base):

@@ -36,8 +36,8 @@ from reyvo.db.models import (
     Reply,
     Segment,
     Subscription,
-    Suppression,
     SupportAccessGrant,
+    Suppression,
     Tag,
     Tenant,
     User,
@@ -277,6 +277,8 @@ async def get_tenant_profile(
         select(Subscription).where(Subscription.tenant_id == tenant.id)
     )
     settings = tenant.settings or {}
+    active_grants = await _support_access_for_tenant(session, tenant.id, active_only=True)
+    all_grants = await _support_access_for_tenant(session, tenant.id, active_only=False)
     return AdminTenantProfile(
         **AdminTenantRead.model_validate(tenant).model_dump(),
         owner=await _owner_for_tenant(session, tenant.id),
@@ -286,7 +288,8 @@ async def get_tenant_profile(
         subscription_status=subscription.status.value if subscription else None,
         current_period_end=subscription.current_period_end if subscription else None,
         credit_balance_cents=int(settings.get("credit_balance_cents") or 0),
-        support_access=await _support_access_for_tenant(session, tenant.id, active_only=False),
+        support_access=active_grants,
+        support_access_history=all_grants,
     )
 
 
@@ -321,7 +324,6 @@ async def get_overview(
         Message.status == MessageStatus.FAILED,
     )
     replies = await group(Reply)
-    unsubscribes = await group(Reply, Reply.category == ReplyCategory.UNSUBSCRIBE)
     inboxes = await group(EmailAccount)
     connected_inboxes = await group(
         EmailAccount, EmailAccount.status == EmailAccountStatus.CONNECTED
@@ -338,6 +340,7 @@ async def get_overview(
     for tenant_id, email in (
         await session.execute(
             select(Membership.tenant_id, User.email)
+            .select_from(Membership)
             .join(User, User.id == Membership.user_id)
             .where(
                 Membership.role == MemberRole.OWNER,
@@ -391,7 +394,7 @@ async def get_overview(
             risk = "low"
         risk_counts[risk] += 1
 
-        if tenant.status != TenantStatus.DELETED:
+        if tenant.status not in {TenantStatus.DELETED, TenantStatus.CANCELED}:
             total_mrr += _mrr_cents(tenant.plan_code)
 
         overview_tenants.append(
@@ -542,7 +545,21 @@ async def grant_support_access(
     if tenant is None:
         raise NotFoundError("Tenant not found.")
 
+    # Check for existing active grant to prevent overlapping access
     now = utcnow()
+    existing = await session.scalar(
+        select(SupportAccessGrant).where(
+            SupportAccessGrant.tenant_id == tenant.id,
+            SupportAccessGrant.revoked_at.is_(None),
+            SupportAccessGrant.expires_at > now,
+        )
+    )
+    if existing:
+        raise ConflictError(
+            "An active support access grant already exists for this tenant.",
+            details={"existing_grant_id": str(existing.id), "expires_at": existing.expires_at.isoformat()},
+        )
+
     grant = SupportAccessGrant(
         tenant_id=tenant.id,
         granted_by=principal.user_id,
@@ -705,9 +722,8 @@ async def suspend_tenant(
         tenant.status = TenantStatus.SUSPENDED
         action = "admin.tenant_suspended"
     elif payload.suspend is False and tenant.suspended_at is not None:
-        tenant.suspended_at = None
-        tenant.suspension_reason = None
-        tenant.suspension_by = None
+        tenant.clear_suspended_fields()
+        tenant.clear_canceled_fields()
         tenant.status = TenantStatus.ACTIVE
         action = "admin.tenant_reactivated"
 
@@ -723,6 +739,56 @@ async def suspend_tenant(
         after_data={
             "suspended_at": tenant.suspended_at.isoformat() if tenant.suspended_at else None,
             "suspension_reason": tenant.suspension_reason,
+            "status": tenant.status.value,
+        },
+    )
+    await session.commit()
+    await session.refresh(tenant)
+    return AdminTenantRead.model_validate(tenant)
+
+
+@router.patch("/tenants/{tenant_id}/cancel", response_model=AdminTenantRead)
+async def cancel_tenant(
+    tenant_id: uuid.UUID,
+    payload: AdminTenantUpdate,
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_platform_admin),
+) -> AdminTenantRead:
+    tenant = await session.get(Tenant, tenant_id)
+    if tenant is None:
+        raise NotFoundError("Tenant not found.")
+
+    before = {
+        "status": tenant.status.value,
+        "canceled_at": tenant.canceled_at.isoformat() if tenant.canceled_at else None,
+        "cancellation_reason": tenant.cancellation_reason,
+    }
+
+    action = "admin.tenant_updated"
+    if payload.cancel is True and tenant.canceled_at is None:
+        tenant.canceled_at = utcnow()
+        tenant.cancellation_reason = payload.cancellation_reason
+        tenant.canceled_by = principal.user_id
+        tenant.status = TenantStatus.CANCELED
+        action = "admin.tenant_canceled"
+    elif payload.cancel is False and tenant.canceled_at is not None:
+        tenant.clear_canceled_fields()
+        tenant.clear_suspended_fields()
+        tenant.status = TenantStatus.ACTIVE
+        action = "admin.tenant_reactivated"
+
+    await audit_service.record(
+        session,
+        tenant_id=tenant.id,
+        action=action,
+        actor_type="platform_admin",
+        actor_id=principal.user_id,
+        entity_type="tenant",
+        entity_id=tenant.id,
+        before_data=before,
+        after_data={
+            "canceled_at": tenant.canceled_at.isoformat() if tenant.canceled_at else None,
+            "cancellation_reason": tenant.cancellation_reason,
             "status": tenant.status.value,
         },
     )

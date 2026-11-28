@@ -12,6 +12,7 @@ from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
 from reyvo.db.enums import MemberRole
 from reyvo.db.session import get_db
+from reyvo.schemas.admin import SupportAccessRead
 from reyvo.schemas.common import Page
 from reyvo.schemas.invites import (
     InvitationActionRead,
@@ -233,3 +234,13 @@ async def export_current_tenant(
 ) -> dict[str, str]:
     export = await tenant_service.export_workspace(session, principal)
     return export
+
+
+@router.get("/current/support-access", response_model=list[SupportAccessRead])
+async def list_current_support_access(
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+) -> list[SupportAccessRead]:
+    """Active platform support access for this workspace, visible to every member."""
+    grants = await tenant_service.active_support_access(session, principal.tenant_id)
+    return [SupportAccessRead.model_validate(grant) for grant in grants]

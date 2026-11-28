@@ -268,7 +268,10 @@ async def authenticate(session: AsyncSession, payload: LoginRequest) -> Principa
 
     membership = memberships[0]
     tenant = membership.tenant
-    _ensure_tenant_usable(tenant)
+    # Platform staff must be able to sign in to a suspended workspace so they can
+    # investigate and reactivate it. Tenant members remain blocked.
+    if not user.is_platform_admin:
+        _ensure_tenant_usable(tenant)
 
     await session.commit()
     return Principal(user=user, tenant=tenant, membership=membership)
@@ -305,7 +308,9 @@ async def principal_from_access_token(session: AsyncSession, token: str) -> Prin
         raise ForbiddenError("Your workspace membership is no longer active.")
 
     _ensure_user_active(membership.user)
-    _ensure_tenant_usable(membership.tenant)
+    # Platform admins can access suspended tenants via access token to investigate/reactivate.
+    if not membership.user.is_platform_admin:
+        _ensure_tenant_usable(membership.tenant)
     return Principal(
         user=membership.user,
         tenant=membership.tenant,
@@ -353,7 +358,9 @@ async def refresh(
         raise ForbiddenError("Your workspace membership is no longer active.")
 
     _ensure_user_active(membership.user)
-    _ensure_tenant_usable(membership.tenant)
+    # Platform admins can refresh tokens for suspended tenants to investigate/reactivate.
+    if not membership.user.is_platform_admin:
+        _ensure_tenant_usable(membership.tenant)
     auth_session.last_used_at = utcnow()
     await session.commit()
     return Principal(

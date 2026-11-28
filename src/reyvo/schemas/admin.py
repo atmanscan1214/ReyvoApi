@@ -23,6 +23,9 @@ class AdminTenantRead(ORMModel):
     suspended_at: datetime | None = None
     suspension_reason: str | None = None
     suspension_by: uuid.UUID | None = None
+    canceled_at: datetime | None = None
+    cancellation_reason: str | None = None
+    canceled_by: uuid.UUID | None = None
 
 
 class AdminTenantUpdate(BaseModel):
@@ -30,6 +33,8 @@ class AdminTenantUpdate(BaseModel):
     plan_code: str | None = None
     suspend: bool | None = None
     suspension_reason: str | None = Field(default=None, max_length=500)
+    cancel: bool | None = None
+    cancellation_reason: str | None = Field(default=None, max_length=500)
 
 
 class AdminCreditRequest(BaseModel):
@@ -89,7 +94,9 @@ class AdminTenantProfile(AdminTenantRead):
     mrr_cents: int
     subscription_status: str | None = None
     current_period_end: datetime | None = None
+    credit_balance_cents: int = 0
     support_access: list[SupportAccessRead] = Field(default_factory=list)
+    support_access_history: list[SupportAccessRead] = Field(default_factory=list)
 
 
 class AdminOverviewTenant(BaseModel):

@@ -30,6 +30,7 @@ from reyvo.db.models import (
     Membership,
     Message,
     Reply,
+    SupportAccessGrant,
     Tenant,
     User,
 )
@@ -624,3 +625,19 @@ def trial_days_remaining(tenant: Tenant) -> int | None:
         return None
     delta = tenant.trial_ends_at - utcnow()
     return max(0, delta.days)
+
+
+async def active_support_access(
+    session: AsyncSession, tenant_id: uuid.UUID
+) -> list[SupportAccessGrant]:
+    """Support grants the tenant can currently see, newest expiry first."""
+    stmt = (
+        select(SupportAccessGrant)
+        .where(
+            SupportAccessGrant.tenant_id == tenant_id,
+            SupportAccessGrant.revoked_at.is_(None),
+            SupportAccessGrant.expires_at > utcnow(),
+        )
+        .order_by(SupportAccessGrant.expires_at)
+    )
+    return list((await session.scalars(stmt)).all())

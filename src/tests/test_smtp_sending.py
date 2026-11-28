@@ -132,6 +132,8 @@ async def test_smtp_account_registration_and_test_send(
 ):
     tokens = await register_account(email="smtp-owner@example.com")
     headers = auth_headers(tokens)
+    # Registration now sends a verification email; only assert on the test send.
+    fake_smtp.instances = []
 
     created = await client.post(
         "/api/v1/email-accounts/smtp",
@@ -175,6 +177,8 @@ async def test_sender_sends_due_enrollment_and_advances_it(
 ):
     tokens = await register_account(email="sender-owner@example.com")
     tenant_id = uuid.UUID(tokens["tenant"]["id"])
+    # Discard the registration verification email so instance counts reflect sends only.
+    fake_smtp.instances = []
 
     async with app.state.session_factory() as session:
         tenant = await session.get(Tenant, tenant_id)
@@ -264,6 +268,8 @@ async def test_sender_does_not_send_when_kill_switch_is_off(
 ):
     tokens = await register_account(email="disabled-owner@example.com")
     tenant_id = uuid.UUID(tokens["tenant"]["id"])
+    # Discard the registration verification email so the kill switch assertion holds.
+    fake_smtp.instances = []
     set_settings(
         app.state.settings.model_copy(
             update={**SMTP_SETTINGS, "outbound_sending_enabled": False}
