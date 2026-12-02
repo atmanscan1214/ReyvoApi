@@ -8,7 +8,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from reyvo.api.deps import get_pagination, require_platform_admin
-from reyvo.core.exceptions import NotFoundError
+from reyvo.core.exceptions import ConflictError, NotFoundError
 from reyvo.core.pagination import Pagination
 from reyvo.core.tenancy import Principal
 from reyvo.core.utils import utcnow
@@ -557,7 +557,10 @@ async def grant_support_access(
     if existing:
         raise ConflictError(
             "An active support access grant already exists for this tenant.",
-            details={"existing_grant_id": str(existing.id), "expires_at": existing.expires_at.isoformat()},
+            details={
+                "existing_grant_id": str(existing.id),
+                "expires_at": existing.expires_at.isoformat(),
+            },
         )
 
     grant = SupportAccessGrant(
