@@ -4,8 +4,10 @@ import html
 import secrets
 import uuid
 from datetime import timedelta
+from typing import cast
 
 from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -111,7 +113,7 @@ async def _revoke_user_sessions(
     )
     if keep_session_id is not None:
         stmt = stmt.where(AuthSession.id != keep_session_id)
-    result = await session.execute(stmt.values(revoked_at=utcnow()))
+    result = cast(CursorResult, await session.execute(stmt.values(revoked_at=utcnow())))
     return int(result.rowcount or 0)
 
 
